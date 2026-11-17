@@ -53,6 +53,10 @@ export interface TranscriptEventRow {
   turn_text: string | null;
   /** Identity of that turn (see Utterance.turnSeq); display only. */
   turn_seq: number | null;
+  /** NaijaVox's re-hearing, when it overrode Deepgram for this span. */
+  corrected_text: string | null;
+  /** Why the override fired (e.g. marker_strong); null when it did not. */
+  correction_reason: string | null;
   created_at: string;
 }
 
@@ -106,6 +110,8 @@ class InMemoryStore {
   gameSubmissions = new Map<string, GameSubmissionRow>();
   roomRecordings = new Map<string, RoomRecordingRow>();
   users = new Map<string, UserRow>();
+  // Points ledger. Append-only; UserRow.points is a cache of the sum.
+  pointAwards = new Map<string, PointAwardRow>();
   // Keyed `${roomId}:${userId}` — a host kick must survive the reload that
   // follows it, or the join route simply recreates the participant row.
   roomBans = new Map<string, RoomBanRow>();
@@ -133,8 +139,34 @@ export interface UserRow {
   email: string | null;
   name: string | null;
   image_url: string | null;
+  /**
+   * Running points total, incremented by savePointAward.
+   *
+   * Optional because a freshly-created user row has not been awarded anything
+   * yet; every reader must treat `undefined` as 0. savePointAward already wrote
+   * this field -- the type was simply missing it, which `tsc` caught.
+   */
+  points?: number;
   created_at: string;
   updated_at: string;
+}
+
+/**
+ * One payout for one user in one call. Mirrors the `point_awards` table.
+ * `room_id` is nullable because the ledger outlives the room (see migrate.ts).
+ */
+export interface PointAwardRow {
+  id: string;
+  user_id: string;
+  room_id: string | null;
+  points: number;
+  place: number;
+  players: number;
+  rounds_played: number;
+  base: number;
+  competition: number;
+  depth: number;
+  created_at: string;
 }
 
 export async function upsertUserByClerkId(opts: {
@@ -164,6 +196,9 @@ export async function upsertUserByClerkId(opts: {
     email: opts.email ?? null,
     name: opts.name ?? null,
     image_url: opts.imageUrl ?? null,
+      // The award path bumps this; without it every memory-mode award writes
+      // undefined + n -> NaN and the rank badge reads 0 forever.
+      points: 0,
     created_at: ts,
     updated_at: ts,
   };
@@ -422,6 +457,9 @@ export async function saveTranscriptEvent(opts: {
   turnText?: string;
   /** Identity of the turn (see Utterance.turnSeq). */
   turnSeq?: number;
+  /** NaijaVox's re-hearing, when it overrode Deepgram for this span. */
+  correctedText?: string;
+  correctionReason?: string;
 }) {
   const id = uuid();
   const row: TranscriptEventRow = {
@@ -432,6 +470,8 @@ export async function saveTranscriptEvent(opts: {
     is_final: opts.isFinal,
     turn_text: opts.turnText ?? null,
     turn_seq: opts.turnSeq ?? null,
+    corrected_text: opts.correctedText ?? null,
+    correction_reason: opts.correctionReason ?? null,
     created_at: nowISO(),
   };
   store.transcriptEvents.set(id, row);
@@ -450,6 +490,38 @@ export async function getTranscriptEvents(roomId: string) {
   });
 }
 
+/**
+ * Attach NaijaVox's re-hearing to the transcript row it corrects.
+ *
+ * The correction is computed AFTER the final is persisted (it needs the audio
+ * window and a round trip to the endpoint), so it cannot be passed at insert
+ * time. Keyed by the turn's text, which is what the revision carries.
+ * No-op when no row matches -- a dropped correction must never throw.
+ */
+export async function applyTranscriptCorrection(opts: {
+  roomId: string;
+  /** Empty when the caller cannot attribute a speaker (the STT proxy can't). */
+  participantId: string;
+  original: string;
+  correctedText: string;
+  reason: string;
+}): Promise<boolean> {
+  if (!opts.roomId) return false;
+  const wantText = opts.original.trim();
+  let best: TranscriptEventRow | null = null;
+  for (const t of store.transcriptEvents.values()) {
+    if (t.room_id !== opts.roomId) continue;
+    if (opts.participantId && t.participant_id !== opts.participantId) continue;
+    const candidates = [t.text.trim(), (t.turn_text ?? '').trim()];
+    if (!candidates.includes(wantText)) continue;
+    // Newest wins: identical wording can repeat across turns ("yes" twice).
+    if (!best || t.created_at > best.created_at) best = t;
+  }
+  if (!best) return false;
+  best.corrected_text = opts.correctedText;
+  best.correction_reason = opts.reason;
+  return true;
+}
 export async function deleteTranscriptEvents(roomId: string) {
   for (const [id, t] of store.transcriptEvents) {
     if (t.room_id === roomId) store.transcriptEvents.delete(id);
@@ -694,12 +766,16 @@ export async function getRecap(roomId: string): Promise<RecapData | null> {
         text: t.text,
         turnText: t.turn_text ?? undefined,
         turnSeq: t.turn_seq ?? undefined,
+        correctedText: t.corrected_text ?? undefined,
+        correctionReason: t.correction_reason ?? undefined,
         createdAt: t.created_at,
       }))
     ).map((t) => ({
       id: t.id,
       participantName: t.participantName,
       text: t.text,
+      correctedText: t.correctedText,
+      correctionReason: t.correctionReason,
       createdAt: t.createdAt,
     })),
     gameRounds: gameRoundsWithSubs,
@@ -715,4 +791,88 @@ export async function getRecap(roomId: string): Promise<RecapData | null> {
   };
 
   return withSummary(recapBase);
+}
+
+// ─── Points ledger (accounts) ────────────────────────────────────────────
+//
+// Mirrors pgQueries' point-award functions key-for-key so the dev (memory)
+// server exercises exactly the same payout path as production. The ledger is
+// append-only: there is no update or delete, only "was there an award for this
+// user in this room" and "append one". UserRow.points is the cached total.
+
+/** True when this user already has an award for this room (idempotency). */
+export async function hasPointAward(userId: string, roomId: string): Promise<boolean> {
+  for (const a of store.pointAwards.values()) {
+    if (a.user_id === userId && a.room_id === roomId) return true;
+  }
+  return false;
+}
+
+/**
+ * Append a payout and bump the cached total in the same step.
+ * Returns false when an award already exists — callers treat that as success
+ * ("already paid"), never as an error, because the common cause is a second
+ * end-of-meeting path firing for the same room.
+ */
+export async function recordPointAward(opts: {
+  userId: string;
+  roomId: string;
+  points: number;
+  place: number;
+  players: number;
+  roundsPlayed: number;
+  base: number;
+  competition: number;
+  depth: number;
+}): Promise<boolean> {
+  if (await hasPointAward(opts.userId, opts.roomId)) return false;
+  const row: PointAwardRow = {
+    id: uuid(),
+    user_id: opts.userId,
+    room_id: opts.roomId,
+    points: opts.points,
+    place: opts.place,
+    players: opts.players,
+    rounds_played: opts.roundsPlayed,
+    base: opts.base,
+    competition: opts.competition,
+    depth: opts.depth,
+    created_at: nowISO(),
+  };
+  store.pointAwards.set(row.id, row);
+  const user = store.users.get(opts.userId);
+  if (user) {
+    store.users.set(user.id, { ...user, points: (user.points ?? 0) + opts.points, updated_at: nowISO() });
+  }
+  return true;
+}
+
+/** Newest-first award history for a user, joined to the room name. */
+export async function listPointAwards(
+  userId: string,
+  limit = 50,
+): Promise<Array<PointAwardRow & { room_name: string | null }>> {
+  return Array.from(store.pointAwards.values())
+    .filter((a) => a.user_id === userId)
+    .sort((a, b) => b.created_at.localeCompare(a.created_at))
+    .slice(0, limit)
+    .map((a) => ({ ...a, room_name: a.room_id ? store.rooms.get(a.room_id)?.name ?? null : null }));
+}
+
+/** Aggregates for the profile header. Derived: never stored. */
+export async function getUserStats(userId: string): Promise<{
+  calls: number;
+  wins: number;
+  roundsPlayed: number;
+  pointsEarned: number;
+  bestCall: number;
+}> {
+  const mine = Array.from(store.pointAwards.values()).filter((a) => a.user_id === userId);
+  return {
+    calls: mine.length,
+    wins: mine.filter((a) => a.place === 1).length,
+    roundsPlayed: mine.reduce((n, a) => n + a.rounds_played, 0),
+    pointsEarned: mine.reduce((n, a) => n + a.points, 0),
+    bestCall: mine.reduce((n, a) => Math.max(n, a.points), 0),
+  };
 }

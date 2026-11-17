@@ -26,6 +26,26 @@
 import { createClerkClient, verifyToken } from '@clerk/backend';
 import { upsertUserByClerkId, getUserByClerkId } from '../db/queries.js';
 
+/**
+ * Tolerance for a token's `nbf` (not-before) claim.
+ *
+ * MEASURED BUG: Clerk issued a session token whose `nbf` was 86 SECONDS in
+ * the future relative to this server's clock. `@clerk/backend` defaults to a
+ * 5-second window, so `assertActivationClaim` threw `token-not-active-yet` and
+ * EVERY authenticated request silently degraded to guest — the profile page
+ * rendered its signed-out shape with no error to explain it.
+ *
+ * Five seconds is far too tight: the client mints the token, the clock can
+ * legitimately differ, and a container or laptop without NTP can drift by
+ * minutes. Five minutes makes the skew a non-issue while keeping tokens
+ * effectively unusable only for a few minutes before they exist — a window
+ * that matters far less than a signed-in user being treated as a stranger.
+ *
+ * Note this also widens `exp` and `iat` tolerance by the same amount, which is
+ * the standard, safe trade for JWT verification.
+ */
+const CLOCK_SKEW_MS = 5 * 60 * 1000;
+
 /** Clerk is configured? Without a secret key, accounts are simply unavailable. */
 export function clerkEnabled(): boolean {
   return Boolean(process.env.CLERK_SECRET_KEY);
@@ -77,29 +97,37 @@ export async function identify(
   try {
     const payload = await verifyToken(token, {
       secretKey: process.env.CLERK_SECRET_KEY!,
+      clockSkewInMs: CLOCK_SKEW_MS,
     });
-    const clerkUserId = (payload as { sub?: string }).sub;
+    const clerkUserId = (payload as { sub?: string }).sub ?? null;
     if (!clerkUserId) return ANONYMOUS;
 
-    // The token carries identity but not profile data. Fetch it so name/email
-    // stay a faithful cache of Clerk's copy (the source of truth).
-    let email: string | null = null;
-    let name: string | null = null;
-    let imageUrl: string | null = null;
-    try {
-      const user = await clerk!.users.getUser(clerkUserId);
-      email =
-        user.emailAddresses?.find((e) => e.id === user.primaryEmailAddressId)
-          ?.emailAddress ?? user.emailAddresses?.[0]?.emailAddress ?? null;
-      name =
-        [user.firstName, user.lastName].filter(Boolean).join(' ') ||
-        user.username ||
-        null;
-      imageUrl = user.imageUrl ?? null;
-    } catch (e) {
-      // Profile lookup is a cache refresh, not a gate: a Clerk hiccup must not
-      // lock a signed-in user out of their own meeting.
-      log?.warn({ err: e }, '[clerk] profile lookup failed — using token identity only');
+    // The token carries the identity; the profile fields are only a cache.
+    // Refreshing them from Clerk used to happen on EVERY authenticated request
+    // and cost 0.8-2.9s (measured) — that is what made /api/me/profile hang.
+    // Now the refresh happens only when we have nothing cached yet.
+    const existing = await getUserByClerkId(clerkUserId);
+    let email = existing?.email ?? null;
+    let name = existing?.name ?? null;
+    let imageUrl = existing?.image_url ?? null;
+
+    if (!existing?.email) {
+      try {
+        const user = await clerk!.users.getUser(clerkUserId);
+        email =
+          user.emailAddresses?.find((e) => e.id === user.primaryEmailAddressId)
+            ?.emailAddress ?? user.emailAddresses?.[0]?.emailAddress ?? null;
+        name =
+          name ||
+          [user.firstName, user.lastName].filter(Boolean).join(' ') ||
+          user.username ||
+          null;
+        imageUrl = imageUrl ?? user.imageUrl ?? null;
+      } catch (e) {
+        // Profile lookup is a cache refresh, not a gate: a Clerk hiccup must
+        // not lock a signed-in user out of their own meeting.
+        log?.warn({ err: e }, '[clerk] profile lookup failed — using token identity only');
+      }
     }
 
     // Lazy upsert. Safe under concurrency thanks to the UNIQUE constraint.
@@ -124,13 +152,24 @@ export async function identifyReadOnly(
   if (!clerkEnabled()) return ANONYMOUS;
   const raw = authorizationHeader ?? '';
   const token = raw.startsWith('Bearer ') ? raw.slice('Bearer '.length).trim() : '';
-  if (!token || token.split('.').length !== 3) return ANONYMOUS;
+  if (!token) {
+    console.warn('[clerk] no Authorization header on a read-only identity call');
+    return ANONYMOUS;
+  }
+  if (token.split('.').length !== 3) {
+    console.warn('[clerk] Authorization header is not a JWT (len ' + token.length + ')');
+    return ANONYMOUS;
+  }
   try {
     const payload = await verifyToken(token, {
       secretKey: process.env.CLERK_SECRET_KEY!,
+      clockSkewInMs: CLOCK_SKEW_MS,
     });
     const clerkUserId = (payload as { sub?: string }).sub ?? null;
-    if (!clerkUserId) return ANONYMOUS;
+    if (!clerkUserId) {
+      console.warn('[clerk] token verified but carried no `sub` claim');
+      return ANONYMOUS;
+    }
     const row = await getUserByClerkId(clerkUserId);
     return {
       clerkUserId,
@@ -139,7 +178,20 @@ export async function identifyReadOnly(
       name: row?.name ?? null,
       imageUrl: row?.image_url ?? null,
     };
-  } catch {
+  } catch (e) {
+    // IMPORTANT: a token that Clerk rejects ("token-not-active-yet", clock
+    // skew, a session that just rolled over) must degrade to GUEST, never
+    // throw. `verifyToken` is local (no network round trip), so this stays fast.
+    //
+    // But it must not fail SILENTLY either: swallowing the reason cost an hour
+    // of "the profile page is blank". Log the shape of the failure once per
+    // rejection so the reason (expired / not-yet-active / wrong secret) is
+    // visible in the server log.
+    const err = e as { reason?: string; message?: string; errors?: Array<{ code?: string }> };
+    console.warn('[clerk] token rejected:', {
+      reason: err?.reason ?? err?.errors?.[0]?.code ?? null,
+      message: err?.message ?? null,
+    });
     return ANONYMOUS;
   }
 }

@@ -15,6 +15,37 @@ const PUBLISHABLE_KEY = import.meta.env.VITE_CLERK_PUBLISHABLE_KEY as string | u
 export const clerkConfigured = Boolean(PUBLISHABLE_KEY);
 
 /**
+ * Base URL of the fully hosted Clerk sign-in page.
+ *
+ * WHY this exists: our <SignIn>/<SignUp> embeds are a shell around Clerk's
+ * hosted component, so Clerk navigates out to its own domain immediately, and
+ * the form visibly assembles itself (a lone email field, then the rest). The
+ * hosted page has none of that, but it also cannot work until the Clerk
+ * dashboard's Customization -> Paths point at /sign-in and /sign-up.
+ *
+ * So it is opt-in per environment: set VITE_CLERK_SIGNIN_URL in prod only.
+ * Unset (dev, local) keeps the existing embedded flow untouched.
+ */
+const SIGNIN_URL = (import.meta.env.VITE_CLERK_SIGNIN_URL as string | undefined)?.replace(/\/$/, '');
+const SIGNUP_URL = (import.meta.env.VITE_CLERK_SIGNUP_URL as string | undefined)?.replace(/\/$/, '');
+
+/** True when this build should hand sign-in straight to Clerk's hosted page. */
+export const hostedAuthConfigured = Boolean(SIGNIN_URL);
+
+/**
+ * Build the hosted URL for a mode, preserving the return destination.
+ *
+ * `afterAuth` is a hash path (`/home`), so it is passed through `redirect_url`
+ * as an absolute URL back into this app — Clerk needs an origin to return to.
+ */
+export function hostedAuthUrl(mode: 'signin' | 'signup', afterAuth = '/home'): string {
+  const base = mode === 'signup' ? SIGNUP_URL ?? SIGNIN_URL! : SIGNIN_URL!;
+  const back = `${window.location.origin}${window.location.pathname}#${afterAuth}`;
+  const sep = base.includes('?') ? '&' : '?';
+  return `${base}${sep}redirect_url=${encodeURIComponent(back)}`;
+}
+
+/**
  * Registers Clerk's token getter with the framework-free `api.ts` layer.
  *
  * Must live INSIDE the provider (needs `useAuth`). Fetched via the callback
@@ -38,7 +69,25 @@ function TokenBridge() {
 export function AccountsProvider({ children }: { children: ReactNode }) {
   if (!clerkConfigured) return <>{children}</>;
   return (
-    <ClerkProvider publishableKey={PUBLISHABLE_KEY} afterSignOutUrl="/">
+    <ClerkProvider
+      publishableKey={PUBLISHABLE_KEY}
+      afterSignOutUrl="/"
+      /*
+       * NOTE: do NOT set prefetchUI={false} here.
+       *
+       * It looks like an obvious win — Clerk fetches clerk.browser.js (~325 KB)
+       * then ui.browser.js (~147 KB), and skipping the second would halve the
+       * cost for guests. It is not lazy, though: <SignIn>/<SignUp> call
+       * mountSignUp/mountSignIn, which assert the UI chunk is already present
+       * and THROW if it is not:
+       *
+       *   Error: Clerk was not loaded with Ui components
+       *
+       * Verified by trying it. prefetchUI is a preload hint, not a lazy-load
+       * switch. The applicable saving is the preconnect in index.html, which
+       * removes the TLS handshake without changing what gets loaded.
+       */
+    >
       <TokenBridge />
       {children}
     </ClerkProvider>

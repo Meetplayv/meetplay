@@ -23,8 +23,8 @@
 
 import { useEffect } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { SignIn, SignUp, useUser } from '@clerk/react';
-import { clerkConfigured } from './AccountsProvider';
+import { ClerkLoaded, ClerkLoading, SignIn, SignUp, useUser } from '@clerk/react';
+import { clerkConfigured, hostedAuthConfigured, hostedAuthUrl } from './AccountsProvider';
 
 type Mode = 'signin' | 'signup';
 
@@ -40,9 +40,10 @@ function useAfterAuthTarget(): string {
   const next = params.get('next');
   // Only allow same-app hash targets; never an absolute/external URL.
   if (next && next.startsWith('/')) return next;
-  // Default: the authenticated home. Signing in here means the visitor came to
-  // sign in, so send them somewhere useful rather than back to this page.
-  return '/dashboard';
+  // Default: the workspace. Signing in is the front door, not the destination —
+  // guests and account holders both land on the same product-first page, so
+  // send them there rather than to the older room-history dashboard.
+  return '/home';
 }
 
 export default function SignInPage() {
@@ -64,6 +65,16 @@ export default function SignInPage() {
   useEffect(() => {
     if (isLoaded && isSignedIn) navigate(afterAuth, { replace: true });
   }, [isLoaded, isSignedIn, afterAuth, navigate]);
+
+  // Hosted flow configured (prod): /signin exists only as a bookmark target.
+  // Hand straight to Clerk's own page instead of rendering a second shell
+  // around it. Runs in an effect, not during render, so React never performs
+  // a navigation as a side effect of painting.
+  useEffect(() => {
+    if (!hostedAuthConfigured || !clerkConfigured) return;
+    if (isLoaded && isSignedIn) return; // the redirect above wins
+    window.location.replace(hostedAuthUrl(mode, afterAuth));
+  }, [mode, afterAuth, isLoaded, isSignedIn]);
 
   if (!clerkConfigured) return <KeylessNotice onBack={() => navigate('/', { replace: true })} />;
 
@@ -103,18 +114,28 @@ export default function SignInPage() {
           </div>
 
           <div className="rounded-2xl border border-border bg-bg-surface p-4">
-            {mode === 'signin' ? (
-              <SignIn
-                withSignUp
-                signUpUrl="#/signin?mode=signup"
-                fallbackRedirectUrl={afterAuth}
-              />
-            ) : (
-              <SignUp
-                signInUrl="#/signin?mode=signin"
-                fallbackRedirectUrl={afterAuth}
-              />
-            )}
+            {/* Clerk loads its UI chunk from its own CDN after the page paints.
+                Rendering <SignUp> straight away produced a lone email input that
+                then re-rendered into the real form, which read as "an extra page"
+                before sign-up. ClerkLoaded/ClerkLoading swap that flash for a
+                skeleton of the same size, so the form appears once, complete. */}
+            <ClerkLoading>
+              <SignInSkeleton />
+            </ClerkLoading>
+            <ClerkLoaded>
+              {mode === 'signin' ? (
+                <SignIn
+                  withSignUp
+                  signUpUrl="#/signin?mode=signup"
+                  fallbackRedirectUrl={afterAuth}
+                />
+              ) : (
+                <SignUp
+                  signInUrl="#/signin?mode=signin"
+                  fallbackRedirectUrl={afterAuth}
+                />
+              )}
+            </ClerkLoaded>
           </div>
 
           <p className="text-[11px] text-muted text-center mt-4">
@@ -123,6 +144,25 @@ export default function SignInPage() {
           </p>
         </div>
       </main>
+    </div>
+  );
+}
+
+/**
+ * Placeholder shown while Clerk's UI chunk is in flight.
+ *
+ * Sized like the real form so the card does not jump when it swaps. Nothing
+ * here is interactive — a disabled-looking field would invite a click that
+ * cannot work yet.
+ */
+function SignInSkeleton() {
+  return (
+    <div className="animate-pulse" aria-hidden="true">
+      <div className="h-9 rounded-lg bg-bg-elevated mb-3" />
+      <div className="h-10 rounded-lg bg-bg-elevated mb-3" />
+      <div className="h-10 rounded-lg bg-bg-elevated mb-4" />
+      <div className="h-10 rounded-lg bg-bg-elevated" />
+      <p className="text-[11px] text-muted text-center mt-3">Loading sign-in…</p>
     </div>
   );
 }

@@ -1,4 +1,5 @@
 import type { STTAdapter, Utterance } from './STTAdapter';
+import type { RevisionPayload } from './STTAdapter';
 
 /**
  * Production STT adapter — streams browser mic audio to the SERVER-SIDE
@@ -20,6 +21,17 @@ export class DeepgramAdapter implements STTAdapter {
   onUtterance?: (utterance: Utterance) => void;
   onError?: (message: string) => void;
   onLevel?: (level: number) => void;
+  /**
+   * NaijaVox correction, delivered on THIS socket.
+   *
+   * /api/stt and /ws are different WebSockets: the server emits
+   * `stt:revision` down the STT audio socket (it has the audio, so it is the
+   * only socket that can produce the correction), while the room socket only
+   * carries captions/chat/games. Listening for the revision on the room
+   * socket therefore never fires -- the frame arrives here and was being
+   * dropped by handleMessage's transcript-only branches.
+   */
+  onRevision?: (revision: RevisionPayload) => void;
 
   private ws: WebSocket | null = null;
   private audioContext: AudioContext | null = null;
@@ -57,6 +69,19 @@ export class DeepgramAdapter implements STTAdapter {
   private watchdogTimer: ReturnType<typeof setInterval> | null = null;
   private readonly WATCHDOG_STALE_MS = 45000;
   private micErrorShown = false;
+
+  /**
+   * Room this capture belongs to. Sent on the proxy URL so the server can
+   * persist NaijaVox corrections against the right transcript row -- without
+   * it the recap can never show what was actually said (the live overlay is
+   * transient). Optional: /api/stt works fine without it, corrections simply
+   * have nowhere to be stored.
+   */
+  private readonly roomId?: string;
+
+  constructor(roomId?: string) {
+    this.roomId = roomId;
+  }
 
   // Deepgram is configured (client + server) for linear16 @ 16000 Hz.
   // Browsers default to 44.1/48 kHz, so unless we force the context rate or
@@ -146,9 +171,10 @@ export class DeepgramAdapter implements STTAdapter {
 
   private proxyUrl(): string {
     const base = (import.meta.env.VITE_SERVER_URL as string | undefined) ?? '';
-    if (base) return `${base.replace(/\/$/, '')}/api/stt`.replace(/^http/, 'ws');
+    const qs = this.roomId ? `?roomId=${encodeURIComponent(this.roomId)}` : '';
+    if (base) return `${base.replace(/\/$/, '')}/api/stt${qs}`.replace(/^http/, 'ws');
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    return `${proto}//${window.location.host}/api/stt`;
+    return `${proto}//${window.location.host}/api/stt${qs}`;
   }
 
   private connect(): void {
@@ -323,6 +349,15 @@ export class DeepgramAdapter implements STTAdapter {
     }
     // Any parseable server frame counts as liveness for the watchdog.
     this.lastServerMsgAt = Date.now();
+
+    // NaijaVox revision. Must be handled BEFORE the transcript branches:
+    // it is not a TurnInfo/Results frame, so without this it falls through
+    // every branch and is discarded in silence.
+    if (msg.type === 'stt:revision') {
+      const p = msg.payload ?? msg;
+      if (p?.text) this.onRevision?.(p as RevisionPayload);
+      return;
+    }
 
     if (msg.type === 'Error') {
       // Deepgram v2 flux Error frames use `errmsg`; the server proxy uses

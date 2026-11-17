@@ -3,11 +3,17 @@ import { HashRouter, Routes, Route, useNavigate, useParams, Navigate } from 'rea
 import { RoomContext } from '@livekit/components-react';
 import { useMeeting } from './hooks/useMeeting';
 import Lobby from './components/lobby/Lobby';
+import HomePage from './components/HomePage';
 import MeetingRoom from './components/meeting/MeetingRoom';
 import RecapPage from './components/recap/RecapPage';
+import RecentPage from './components/RecentPage';
 import JoinFlow from './components/lobby/JoinFlow';
 import SignInPage from './components/SignInPage';
 import DashboardPage from './components/DashboardPage';
+import AboutPage from './components/AboutPage';
+import PricingPage from './components/PricingPage';
+import AccountPage from './components/AccountPage';
+import ProfilePage from './components/ProfilePage';
 import { useSignedIn } from './hooks/useSignedIn';
 import { clerkConfigured } from './components/AccountsProvider';
 
@@ -48,7 +54,7 @@ function AppRoutes() {
 
   const handleLeave = () => {
     actions.leave();
-    navigate('/dashboard');
+    navigate(clerkConfigured ? '/home' : '/');
   };
 
   // Leaving the recap must also clear the ended-room state, otherwise the
@@ -61,12 +67,28 @@ function AppRoutes() {
 
   return (
     <Routes>
-      {/* Landing page. With accounts configured this is the sign-in/sign-up
-          page; without a key it must fall through to the room forms, since
-          there is no way to sign in and a sign-in page would be a dead end. */}
+      {/* Front door: the workspace itself (product-first, Google Classroom
+          shape). Create and join are on screen immediately; no marketing hero.
+
+          Sign in / Sign up live top-right in the page header (AccountMenu),
+          NOT as a gate — the room form works as a guest, so accounts are an
+          offer. /signin remains as a dedicated route for those buttons. */}
       <Route
         path="/"
-        element={clerkConfigured ? <SignInPage /> : <LandingFallback />}
+        element={<HomePage onCreate={handleCreate} />}
+      />
+      {/* The workspace: product-first (Google Classroom shape) — create and
+          join on screen immediately, no marketing hero. Requires an account
+          when accounts are configured, so a direct visit to /home while signed
+          out goes back to the front door instead of rendering a shell the user
+          has no identity in. */}
+      <Route
+        path="/home"
+        element={
+          <RequireAuth>
+            <HomePage onCreate={handleCreate} />
+          </RequireAuth>
+        }
       />
       <Route
         path="/signin"
@@ -93,10 +115,17 @@ function AppRoutes() {
         path="/meeting/:roomId"
         element={<MeetingRoute state={state} actions={actions} onLeave={handleLeave} />}
       />
+      <Route path="/recent" element={<RecentPage />} />
       <Route
         path="/recap/:roomId"
         element={<RecapPageWrapper onBack={handleRecapBack} />}
       />
+      {/* Secondary pages. They render standalone (not behind RequireAuth):
+          a guest should be able to read what an account is before making one. */}
+      <Route path="/about" element={<AboutPage />} />
+      <Route path="/pricing" element={<PricingPage />} />
+      <Route path="/account" element={<AccountPage />} />
+              <Route path="/profile" element={<ProfilePage />} />
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
   );
@@ -121,18 +150,6 @@ function RequireAuth({ children }: { children: React.ReactNode }) {
   }
   if (!signedIn) return <Navigate to="/" replace />;
   return <>{children}</>;
-}
-
-/** Keyless build: `/` shows the room forms rather than a sign-in dead end. */
-function LandingFallback() {
-  const [state, actions] = useMeeting();
-  const navigate = useNavigate();
-  const onCreate = async (name?: string, password?: string) => {
-    const roomId = await actions.createAndJoin(name, password);
-    navigate(`/meeting/${roomId}`);
-    return roomId;
-  };
-  return <Lobby state={state} onCreate={onCreate} />;
 }
 
 function MeetingRoute({

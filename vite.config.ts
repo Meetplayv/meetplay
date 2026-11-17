@@ -2,6 +2,7 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import svgr from 'vite-plugin-svgr'
+import clerkPreconnect from './scripts/clerk-preconnect.mjs'
 
 // Custom plugin to handle ?import&react syntax (alias to ?react)
 const svgImportPlugin = () => ({
@@ -20,6 +21,10 @@ export default defineConfig(() => ({
   plugins: [
     react(),
     tailwindcss(),
+    // Adds preconnect/dns-prefetch for Clerk's frontend-API host so the
+    // sign-in form is not waiting on a cold TLS handshake. No-op when no
+    // publishable key is configured.
+    clerkPreconnect(),
     svgImportPlugin(),
     svgr({
       // Support named ReactComponent export (for ?react syntax)

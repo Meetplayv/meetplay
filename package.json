@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "node scripts/dev.mjs",
-    "build": "vite build",
+    "build": "node scripts/build.mjs",
     "preview": "vite preview",
     "db:up": "docker run -d --name meetplay-pg-test -e POSTGRES_PASSWORD=testpass -e POSTGRES_USER=meetplay -e POSTGRES_DB=meetplay -p 55432:5432 postgres:17",
     "db:down": "docker rm -f meetplay-pg-test",

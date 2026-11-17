@@ -79,7 +79,10 @@ export default function RecapPage({ roomId, onBack }: Props) {
     const q = search.trim().toLowerCase();
     if (!q) return recap.transcript;
     return recap.transcript.filter(
-      (t) => t.text.toLowerCase().includes(q) || t.participantName.toLowerCase().includes(q)
+      (t) =>
+        t.text.toLowerCase().includes(q) ||
+        (t.correctedText ?? '').toLowerCase().includes(q) ||
+        t.participantName.toLowerCase().includes(q)
     );
   }, [recap, search]);
 
@@ -100,7 +103,8 @@ export default function RecapPage({ roomId, onBack }: Props) {
       '',
     ];
     for (const t of recap.transcript) {
-      lines.push(`[${formatTime(t.createdAt)}] ${t.participantName}: ${t.text}`);
+      lines.push(`[${formatTime(t.createdAt)}] ${t.participantName}: ${t.correctedText ?? t.text}`);
+      if (t.correctedText) lines.push(`    (NaijaVox override; Deepgram heard: ${t.text})`);
     }
     const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -377,7 +381,19 @@ export default function RecapPage({ roomId, onBack }: Props) {
                   filteredTranscript.map((t) => (
                     <div key={t.id} className="flex gap-2 px-4 py-2 text-sm">
                       <span className="font-medium text-primary flex-shrink-0 min-w-16">{t.participantName}:</span>
-                      <span className="text-foreground">{t.text}</span>
+                      {t.correctedText ? (
+                        // NaijaVox caught a Pidgin utterance Deepgram flattened
+                        // into English. Show the real words first; keep what
+                        // Deepgram said underneath so the fix is auditable.
+                        <span className="text-foreground">
+                          {t.correctedText}
+                          <span className="block text-[10px] text-muted/60 mt-0.5">
+                            NaijaVox · Deepgram heard: <span className="italic">{t.text}</span>
+                          </span>
+                        </span>
+                      ) : (
+                        <span className="text-foreground">{t.text}</span>
+                      )}
                       <span className="ml-auto text-[10px] text-muted flex-shrink-0 self-center">{formatTime(t.createdAt)}</span>
                     </div>
                   ))

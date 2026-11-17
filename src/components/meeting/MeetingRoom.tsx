@@ -189,10 +189,14 @@ export default function MeetingRoom({ state, actions, onLeave }: Props) {
     enabled: state.transcriptionEnabled,
     connected: state.connected,
     localParticipantId: state.participantId ?? undefined,
+    // Same room the caption WS uses. Carried to /api/stt so NaijaVox
+    // corrections are persisted for the recap, not just the live overlay.
+    roomId: state.room?.id,
     muted: micMuted,
     onError: setSttError,
     onLevel: setSttLevel,
     sendCaption: actions.sendCaption,
+    onRevision: actions.applyRevision,
   });
 
   // Show consent banner when transcription is first enabled. Dismissal is

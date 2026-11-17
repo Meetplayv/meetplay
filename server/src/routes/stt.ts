@@ -1,6 +1,8 @@
 import type { FastifyInstance } from 'fastify';
 import WebSocket from 'ws';
 import { loadConfig } from '../config.js';
+import { naijavox, AudioRing, requestCorrection } from '../stt/naijavox.js';
+import { applyTranscriptCorrection } from '../db/queries.js';
 
 /**
  * Server-side Deepgram Live proxy.
@@ -36,6 +38,16 @@ const sessionsByIp = new Map<string, number>();
 export async function sttRoutes(app: FastifyInstance) {
   app.get('/api/stt', { websocket: true }, (socket, req) => {
     const cfg = loadConfig();
+    // Room this capture belongs to, sent by the adapter. Optional: /api/stt is
+    // usable without it, corrections just have nowhere to be persisted.
+    const roomIdFromQuery = (() => {
+      try {
+        const u = new URL(req.url ?? '', 'http://localhost');
+        return u.searchParams.get('roomId') ?? '';
+      } catch {
+        return '';
+      }
+    })();
 
     // Reason codes are mirrored in the browser adapter, which stops reconnecting
     // on 1008/1013 — otherwise a capped client just hammers the door.
@@ -163,6 +175,87 @@ export async function sttRoutes(app: FastifyInstance) {
     let resultsCount = 0;
     let lastTextLog = 0;
 
+    // ── NaijaVox correction (shadow, text only) ───────────────────────────
+    // Deepgram renders pidgin as fluent English, which is the exact failure
+    // this corrects. We keep a rolling PCM buffer and, on each FINAL with
+    // enough text, ask NaijaVox what it heard over roughly the same span.
+    //
+    // A correction is emitted as a REVISION frame keyed to Deepgram's own
+    // final, never as a new caption: speaker identity and caption ordering
+    // stay Deepgram's, and the client replaces text in place.
+    //
+    // Silence is the default. No verdict, no frame -- an English meeting
+    // must see zero extra traffic.
+    const ring = new AudioRing();
+    let revisionSeq = 0;
+    const inflight = new Set<Promise<void>>();
+
+    const maybeCorrect = (finalText: string, turnIndex?: number) => {
+      if (!naijavox.enabled || !naijavox.worthAsking(finalText)) return;
+      const { audio } = ring.take(naijavox.windowSec);
+      if (!audio.byteLength) return;
+      const seq = ++revisionSeq;
+      const base = finalText;
+      const p = (async () => {
+        const verdict = await requestCorrection({ audio, deepgramText: base });
+        // No verdict, or nothing to add -> emit nothing. This is the whole
+        // point of the design: absence of evidence is silence, not a guess.
+        if (!verdict || !verdict.override || !verdict.naijavox.trim()) return;
+        if (socket.readyState !== socket.OPEN) return;
+        // MUST match the server's frame envelope: { type, payload }. The
+        // client dispatcher (src/lib/websocket.ts) reads `data.payload` and
+        // emits only that, so a flat frame arrives with empty fields and the
+        // handler discards it silently. Same shape as caption:event et al.
+        socket.send(
+          JSON.stringify({
+            type: 'stt:revision',
+            payload: {
+              seq,
+              original: base,
+              text: verdict.naijavox,
+              turnIndex,
+              reason: verdict.reason,
+              similarity: verdict.similarity,
+              markers: verdict.hits,
+              substitutions: verdict.subs,
+              nvMs: verdict.nv_ms,
+            },
+          }),
+        );
+        console.log(
+          `[stt:${connId}] revision #${seq} reason=${verdict.reason} ` +
+            `sim=${verdict.similarity} nv=${verdict.nv_ms}ms ` +
+            `markers=[${verdict.hits.join(',')}]`,
+        );
+        // Persist the override so the RECAP can show what was actually said.
+        // The live overlay is transient; without this the transcript keeps only
+        // Deepgram's English flattening forever. Keyed by the text the revision
+        // carries, and best-effort -- a miss must never break the stream.
+        try {
+          await applyTranscriptCorrection({
+            roomId: roomIdFromQuery,
+            // The revision is keyed to Deepgram's text, not to a speaker: the
+            // proxy does not know which participant spoke (Flux v2 is
+            // English-only and has no diarization). Matching on room + text
+            // alone is what we have.
+            participantId: '',
+            original: base,
+            correctedText: verdict.naijavox,
+            reason: verdict.reason,
+          });
+        } catch {
+          /* transcript row may not exist (mock speaker / below floor) */
+        }
+      })()
+        .catch(() => {
+          /* correction is best-effort; never break the stream */
+        })
+        .finally(() => {
+          inflight.delete(p);
+        });
+      inflight.add(p);
+    };
+
     const flushPending = () => {
       if (!upstreamOpen) return;
       for (const msg of pending) {
@@ -207,6 +300,10 @@ export async function sttRoutes(app: FastifyInstance) {
           const alt = msg.channel?.alternatives?.[0];
           const transcript = alt?.transcript ?? '';
           const isFinal = !!msg.is_final;
+          // Fire the shadow correction on finals only: an interim is still
+          // moving, so comparing against it wastes GPU on text Deepgram is
+          // about to rewrite anyway.
+          if (isFinal && transcript.trim()) maybeCorrect(transcript.trim());
           // Log finals always; log interims at most once per 3s (they're noisy)
           const now = Date.now();
           if (isFinal || now - lastTextLog > 3000) {
@@ -233,6 +330,19 @@ export async function sttRoutes(app: FastifyInstance) {
             console.log(
               `[stt:${connId}] ${event} turn=${msg.turn_index ?? '?'} confidence=${confStr} transcript="${transcript}"`,
             );
+            // Flux has no `Results`/`is_final` — END OF TURN is its final, and
+            // the ONLY point where the text has stopped moving. EagerEndOfTurn
+            // is explicitly provisional (the model expects TurnResumed to
+            // rewrite it), so correcting there would race the engine and
+            // correct text Deepgram is about to replace.
+            //
+            // TurnResumed re-opens a closed turn, so the same turn_index can
+            // arrive as EndOfTurn more than once. The client replaces text in
+            // place keyed on the original string, so a repeat is harmless.
+            if (event === 'EndOfTurn') {
+              const finalText = (msg.transcript ?? '').trim();
+              if (finalText) maybeCorrect(finalText, msg.turn_index);
+            }
           }
         } else if (msg.type === 'SpeechStarted') {
           console.log(`[stt:${connId}] Deepgram SpeechStarted`);
@@ -364,6 +474,7 @@ export async function sttRoutes(app: FastifyInstance) {
       }
       const buf = data as Buffer;
       audioBytes += buf.byteLength;
+      ring.push(buf);
       if (audioBytes > cfg.sttMaxAudioBytes) {
         console.warn(`[stt:${connId}] audio cap reached (${audioBytes} bytes) — closing`);
         refuse('STT_SESSION_LIMIT', 'Caption session reached its size limit.', 1008, 'session limit');
@@ -386,7 +497,7 @@ export async function sttRoutes(app: FastifyInstance) {
 
     socket.on('close', () => {
       clearTimeout(sessionTimer);
-      console.log(`[stt:${connId}] client closed (audioBytes=${audioBytes}, results=${resultsCount})`);
+      console.log(`[stt:${connId}] client closed (audioBytes=${audioBytes}, results=${resultsCount}, revisions=${revisionSeq})`);
       if (upstreamKeepalive) clearInterval(upstreamKeepalive);
       clearInterval(clientKeepalive);
       clearInterval(upstreamPing);

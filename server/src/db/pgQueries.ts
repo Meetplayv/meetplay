@@ -88,6 +88,8 @@ export interface UserRow {
   email: string | null;
   name: string | null;
   image_url: string | null;
+  /** Cached SUM(point_awards.points). The ledger is the source of truth. */
+  points: number;
   created_at: Date | string;
   updated_at: Date | string;
 }
@@ -126,6 +128,142 @@ export async function getUserByClerkId(clerkUserId: string): Promise<UserRow | n
 export async function getUserById(id: string): Promise<UserRow | null> {
   const { rows } = await pool.query<UserRow>(`SELECT * FROM users WHERE id = $1`, [id]);
   return rows[0] ?? null;
+}
+
+// ─── Points ledger (accounts) ────────────────────────────────────────────
+//
+// The ledger is the truth and `users.points` is a cache of its sum. Every
+// write goes through recordPointAward so the two can never drift except by a
+// crash between the two statements — which the unique index makes harmless,
+// because a retry then finds the award already present and skips the bump.
+//
+// Idempotency is the UNIQUE (user_id, room_id) index, not application logic.
+// Two end-of-meeting paths racing (WS `room:end` + the HTTP fallback) both
+// call in, both see 0 rows affected on one side, and only one bumps the total.
+
+export interface PointAwardRow {
+  id: string;
+  user_id: string;
+  room_id: string | null;
+  points: number;
+  place: number;
+  players: number;
+  rounds_played: number;
+  base: number;
+  competition: number;
+  depth: number;
+  created_at: Date | string;
+}
+
+/** True when this user already has an award for this room. */
+export async function hasPointAward(userId: string, roomId: string): Promise<boolean> {
+  const { rows } = await pool.query(
+    `SELECT 1 FROM point_awards WHERE user_id = $1 AND room_id = $2 LIMIT 1`,
+    [userId, roomId],
+  );
+  return rows.length > 0;
+}
+
+/**
+ * Append a payout and bump the cached total atomically.
+ *
+ * The INSERT ... ON CONFLICT DO NOTHING returns a row only when it actually
+ * inserted, so a duplicate call updates nothing and returns false. The total
+ * bump is a separate statement inside one transaction — if the insert won and
+ * the transaction still rolls back (crash), neither change lands.
+ */
+export async function recordPointAward(opts: {
+  userId: string;
+  roomId: string;
+  points: number;
+  place: number;
+  players: number;
+  roundsPlayed: number;
+  base: number;
+  competition: number;
+  depth: number;
+}): Promise<boolean> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const { rows } = await client.query(
+      `INSERT INTO point_awards
+         (user_id, room_id, points, place, players, rounds_played, base, competition, depth)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+       ON CONFLICT (user_id, room_id) WHERE room_id IS NOT NULL DO NOTHING
+       RETURNING id`,
+      [
+        opts.userId,
+        opts.roomId,
+        opts.points,
+        opts.place,
+        opts.players,
+        opts.roundsPlayed,
+        opts.base,
+        opts.competition,
+        opts.depth,
+      ],
+    );
+    if (rows.length === 0) {
+      await client.query('ROLLBACK');
+      return false; // already paid for this room
+    }
+    await client.query(`UPDATE users SET points = points + $2, updated_at = now() WHERE id = $1`, [
+      opts.userId,
+      opts.points,
+    ]);
+    await client.query('COMMIT');
+    return true;
+  } catch (e) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+
+/** Newest-first award history for a user, joined to the room name. */
+export async function listPointAwards(
+  userId: string,
+  limit = 50,
+): Promise<Array<PointAwardRow & { room_name: string | null }>> {
+  const { rows } = await pool.query<PointAwardRow & { room_name: string | null }>(
+    `SELECT a.*, r.name AS room_name
+       FROM point_awards a
+       LEFT JOIN rooms r ON r.id = a.room_id
+      WHERE a.user_id = $1
+      ORDER BY a.created_at DESC
+      LIMIT $2`,
+    [userId, limit],
+  );
+  return rows;
+}
+
+/** Aggregates for the profile header. Always derived, never stored. */
+export async function getUserStats(userId: string): Promise<{
+  calls: number;
+  wins: number;
+  roundsPlayed: number;
+  pointsEarned: number;
+  bestCall: number;
+}> {
+  const { rows } = await pool.query(
+    `SELECT COUNT(*)::int                                   AS calls,
+            COUNT(*) FILTER (WHERE place = 1)::int          AS wins,
+            COALESCE(SUM(rounds_played), 0)::int            AS rounds_played,
+            COALESCE(SUM(points), 0)::int                   AS points_earned,
+            COALESCE(MAX(points), 0)::int                   AS best_call
+       FROM point_awards WHERE user_id = $1`,
+    [userId],
+  );
+  const r = rows[0] ?? {};
+  return {
+    calls: r.calls ?? 0,
+    wins: r.wins ?? 0,
+    roundsPlayed: r.rounds_played ?? 0,
+    pointsEarned: r.points_earned ?? 0,
+    bestCall: r.best_call ?? 0,
+  };
 }
 
 // ─── Rooms ────────────────────────────────────────────
@@ -395,6 +533,40 @@ export async function getTranscriptEvents(roomId: string): Promise<TranscriptEve
 
 export async function deleteTranscriptEvents(roomId: string) {
   await pool.query(`DELETE FROM transcript_events WHERE room_id = $1`, [roomId]);
+}
+
+/**
+ * Attach NaijaVox's re-hearing to the transcript row it corrects.
+ *
+ * The correction is computed AFTER the final is persisted (it needs the audio
+ * window and a round trip to the endpoint), so it cannot be passed at insert
+ * time. Latest matching row wins, because identical wording can repeat across
+ * turns ("yes" twice). No-op when nothing matches.
+ */
+export async function applyTranscriptCorrection(opts: {
+  roomId: string;
+  /** Empty when the caller cannot attribute a speaker (the STT proxy can't). */
+  participantId: string;
+  original: string;
+  correctedText: string;
+  reason: string;
+}): Promise<boolean> {
+  if (!opts.roomId) return false;
+  const want = opts.original.trim();
+  const { rowCount } = await pool.query(
+    `UPDATE transcript_events
+        SET corrected_text = $3, correction_reason = $4
+      WHERE id = (
+        SELECT id FROM transcript_events
+         WHERE room_id = $1
+           AND ($2 = '' OR participant_id = $2::uuid)
+           AND (text = $5 OR turn_text = $5)
+         ORDER BY created_at DESC
+         LIMIT 1
+      )`,
+    [opts.roomId, opts.participantId, opts.correctedText, opts.reason, want]
+  );
+  return (rowCount ?? 0) > 0;
 }
 
 // ─── Game Rounds ──────────────────────────────────────

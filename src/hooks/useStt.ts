@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { createSttAdapter } from '../lib/stt';
-import type { STTAdapter } from '../lib/stt/STTAdapter';
+import type { RevisionPayload, STTAdapter } from '../lib/stt/STTAdapter';
 
 interface UseSttOptions {
   enabled: boolean;          // transcription toggled on
   connected: boolean;        // WS connected
   localParticipantId?: string;
+  /** Room this capture belongs to. Forwarded to /api/stt so corrections can
+   *  be persisted against the right transcript row (the recap reads them). */
+  roomId?: string;
   /** Mirrors the ControlBar mic button: true = user muted the mic. When true,
    *  the adapter pauses audio capture so nothing is transcribed (STT has its
    *  own getUserMedia stream, separate from the LiveKit mic). */
@@ -17,6 +20,15 @@ interface UseSttOptions {
   /** Live mic input level (0..1), throttled to ~10/sec — powers the mic
    *  level meter so users can SEE audio reaching the app. */
   onLevel?: (level: number) => void;
+  /**
+   * NaijaVox correction from the /api/stt socket.
+   *
+   * This cannot ride the room socket: /api/stt is a separate WebSocket and
+   * the server emits the revision on it. useStt owns the adapter, so it owns
+   * the subscription too, and forwards it up to useMeeting to apply to the
+   * caption state.
+   */
+  onRevision?: (revision: RevisionPayload) => void;
   /**
    * Ship one emission to the server. `text` is what the server counts;
    * `turnText`/`turnSeq` describe the turn it came from and are forwarded for
@@ -43,7 +55,7 @@ interface UseSttResult {
  * AND the room is connected; stops it otherwise. Wires utterances to the
  * server via caption:event.
  */
-export function useStt({ enabled, connected, localParticipantId, muted, onError, onLevel, sendCaption }: UseSttOptions): UseSttResult {
+export function useStt({ enabled, connected, localParticipantId, roomId, muted, onError, onLevel, onRevision, sendCaption }: UseSttOptions): UseSttResult {
   const adapterRef = useRef<STTAdapter | null>(null);
   const [sttEnabled, setSttEnabled] = useState(false);
 
@@ -56,9 +68,18 @@ export function useStt({ enabled, connected, localParticipantId, muted, onError,
   const onLevelRef = useRef(onLevel);
   onLevelRef.current = onLevel;
 
+  const onRevisionRef = useRef(onRevision);
+  onRevisionRef.current = onRevision;
+
+  // The adapter is created once per call, but the room can arrive later (join
+  // and reconnect paths set it at different times). A ref keeps startAdapter'
+  // deps stable while still handing the adapter the current room.
+  const roomIdRef = useRef(roomId);
+  roomIdRef.current = roomId;
+
   const startAdapter = useCallback(() => {
     if (adapterRef.current) return;
-    const adapter = createSttAdapter(localParticipantId);
+    const adapter = createSttAdapter(localParticipantId, roomIdRef.current);
     adapter.onUtterance = (utterance) => {
       sendCaptionRef.current(
         utterance.speakerId,
@@ -74,6 +95,8 @@ export function useStt({ enabled, connected, localParticipantId, muted, onError,
       onErrorRef.current?.(message);
     };
     adapter.onLevel = (level) => onLevelRef.current?.(level);
+    // Revisions arrive on THIS socket, not the room socket.
+    adapter.onRevision = (revision) => onRevisionRef.current?.(revision);
     adapter.start();
     adapterRef.current = adapter;
     setSttEnabled(true);

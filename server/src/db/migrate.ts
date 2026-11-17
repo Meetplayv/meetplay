@@ -255,6 +255,14 @@ const MIGRATIONS: string[] = [
   `ALTER TABLE transcript_events ADD COLUMN IF NOT EXISTS turn_text TEXT`,
   `ALTER TABLE transcript_events ADD COLUMN IF NOT EXISTS turn_seq INTEGER`,
 
+  // 2026-11-03 -- NAIJAVOX CORRECTIONS IN THE RECAP.
+  // The live overlay rewrites a caption in place when NaijaVox re-hears it, but
+  // the persisted row kept only Deepgram's flattening, so the recap could never
+  // show what was actually said. These two columns hold the override; `text`
+  // stays exactly as decoded so word accounting and search are unaffected.
+  `ALTER TABLE transcript_events ADD COLUMN IF NOT EXISTS corrected_text TEXT`,
+  `ALTER TABLE transcript_events ADD COLUMN IF NOT EXISTS correction_reason TEXT`,
+
   // 2026-09-26 — ACCOUNTS (Clerk) — the first slice of the parked "users/orgs/auth".
   //
   // Deliberately additive and behaviour-preserving. Identity today is client-side
@@ -304,6 +312,57 @@ const MIGRATIONS: string[] = [
   // routes/rooms.ts, which compares host_user_id on rejoin.
   `ALTER TABLE rooms ADD COLUMN IF NOT EXISTS owner_user_id UUID REFERENCES users(id) ON DELETE SET NULL`,
   `CREATE INDEX IF NOT EXISTS idx_rooms_owner ON rooms(owner_user_id)`,
+
+  // ---------------------------------------------------------------------
+  // Points + ranks (see server/src/ranks.ts for the formula).
+  //
+  // total_points is a CACHE of SUM(point_awards.points), kept on users so a
+  // profile read is one row instead of an aggregate. The ledger is the truth:
+  // if the cache and the ledger ever disagree, the ledger wins and the cache
+  // is rebuilt. Denormalising without the ledger would make a double payout
+  // impossible to detect after the fact.
+  // ---------------------------------------------------------------------
+  `ALTER TABLE users ADD COLUMN IF NOT EXISTS total_points INTEGER NOT NULL DEFAULT 0`,
+
+  // `total_points` above was added by an earlier migration but nothing ever
+  // read or wrote it, while the award path wrote `points` — a column that was
+  // never created. That made every partial-unique award roll back on Postgres
+  // with 42703, and the error was swallowed at the end-of-meeting call site,
+  // so points silently never landed outside memory mode.
+  //
+  // ALTER AND BACKFILL ARE SEPARATE ENTRIES ON PURPOSE. A single `UPDATE ... u`
+  // after the ALTER failed on Postgres with "missing FROM-clause entry for
+  // table u", which aborted the whole migration run before point_awards was
+  // ever created. Two plain statements cannot fail that way.
+  //
+  // ORDER MATTERS: the ALTER must precede the backfill, and both must precede
+  // the point_awards CREATE below, because the backfill reads that table.
+  `ALTER TABLE users ADD COLUMN IF NOT EXISTS points INTEGER NOT NULL DEFAULT 0`,
+
+  // One row per (user, room). The UNIQUE constraint is the idempotency guard:
+  // ending a meeting twice, or two end paths racing (WS + HTTP fallback), must
+  // not pay twice. ON CONFLICT DO NOTHING + a re-read is the whole mechanism.
+  //
+  // ROWS ARE KEPT AFTER THE ROOM IS DELETED (room_id goes NULL). Losing a
+  // user's history because a room aged out of the 24h cleanup would make the
+  // profile page silently shrink over time.
+  `CREATE TABLE IF NOT EXISTS point_awards (
+     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+     user_id UUID REFERENCES users(id) ON DELETE CASCADE,
+     room_id UUID REFERENCES rooms(id) ON DELETE SET NULL,
+     points INTEGER NOT NULL,
+     place INTEGER NOT NULL,
+     players INTEGER NOT NULL,
+     rounds_played INTEGER NOT NULL,
+     base INTEGER NOT NULL,
+     competition REAL NOT NULL,
+     depth REAL NOT NULL,
+     created_at TIMESTAMPTZ DEFAULT now()
+   )`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_point_awards_user_room
+     ON point_awards(user_id, room_id) WHERE room_id IS NOT NULL`,
+  `CREATE INDEX IF NOT EXISTS idx_point_awards_user ON point_awards(user_id, created_at DESC)`,
+  `ALTER TABLE point_awards ENABLE ROW LEVEL SECURITY`,
 ];
 
 export async function runMigrations(): Promise<void> {

@@ -15,10 +15,11 @@
 // when accounts are configured (see AccountsProvider). Rendering it without a
 // provider throws.
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect } from 'react';
 import { useClerk, useUser } from '@clerk/react';
 import { useNavigate } from 'react-router-dom';
-import { FiUser, FiLogOut, FiChevronDown } from 'react-icons/fi';
+import { FiUser, FiLogOut } from 'react-icons/fi';
+import { hostedAuthConfigured, hostedAuthUrl } from './AccountsProvider';
 
 /** Tell the server "I'm signed in" so it can materialise the local users row. */
 async function syncWithServer(): Promise<void> {
@@ -32,80 +33,78 @@ async function syncWithServer(): Promise<void> {
 
 function SignedInMenu({ name, imageUrl, email }: { name: string; imageUrl?: string; email?: string }) {
   const { signOut } = useClerk();
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
+  const navigate = useNavigate();
+  const initial = (name.trim()[0] ?? '').toUpperCase();
 
-  // Close on outside click / Escape — standard menu behaviour.
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
-    document.addEventListener('mousedown', onDown);
-    document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('mousedown', onDown);
-      document.removeEventListener('keydown', onKey);
-    };
-  }, [open]);
-
+  // GEOMETRY IS DELIBERATE — do not add the display name here.
+  //
+  // The name used to live in this chip, which made the control's width depend
+  // on text length: a long name pushed the row wider than the theme toggle and
+  // the avatar ended up sitting above the other icons. The name now lives on
+  // /profile. Every box below is a fixed 28px square, so the three controls
+  // share one centre line for any account, in any header.
   return (
-    <div className="relative" ref={ref}>
+    <div className="flex items-center gap-2 shrink-0">
       <button
-        onClick={() => setOpen((v) => !v)}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        className="flex items-center gap-2 pl-1 pr-2 py-1 rounded-full bg-bg-surface border border-border hover:bg-bg-elevated transition-colors cursor-pointer"
+        onClick={() => navigate('/profile')}
+        aria-label="Open your profile"
         title={email ?? name}
+        className="relative w-7 h-7 shrink-0 aspect-square rounded-full overflow-hidden bg-bg-surface border border-border hover:border-primary/60 transition-colors cursor-pointer"
       >
         {imageUrl ? (
-          <img src={imageUrl} alt="" className="w-6 h-6 rounded-full object-cover" />
+          // inset-0 + absolute: the picture fills the circle and can never
+          // resize it, even before the image has intrinsic dimensions.
+          <img
+            src={imageUrl}
+            alt=""
+            referrerPolicy="no-referrer"
+            className="absolute inset-0 w-full h-full object-cover"
+          />
+        ) : initial ? (
+          <span className="absolute inset-0 flex items-center justify-center text-[11px] font-semibold leading-none bg-primary/20 text-primary">
+            {initial}
+          </span>
         ) : (
-          <span className="w-6 h-6 rounded-full bg-primary/20 text-primary flex items-center justify-center">
+          <span className="absolute inset-0 flex items-center justify-center text-muted">
             <FiUser className="w-3.5 h-3.5" />
           </span>
         )}
-        <span className="text-xs font-medium text-foreground max-w-[100px] truncate">{name}</span>
-        <FiChevronDown className="w-3 h-3 text-muted" />
       </button>
-
-      {open && (
-        <div
-          role="menu"
-          className="absolute right-0 mt-2 w-52 bg-bg-surface border border-border rounded-xl shadow-lg overflow-hidden"
-        >
-          <div className="px-3 py-2.5 border-b border-border">
-            <p className="text-xs font-medium text-foreground truncate">{name}</p>
-            {email && <p className="text-[10px] text-muted truncate mt-0.5">{email}</p>}
-          </div>
-          {/* Rooms you create are linked to this account. */}
-          <button
-            role="menuitem"
-            onClick={() => signOut()}
-            className="w-full flex items-center gap-2 px-3 py-2.5 text-xs text-foreground hover:bg-bg-elevated transition-colors cursor-pointer"
-          >
-            <FiLogOut className="w-3.5 h-3.5 text-muted" />
-            Sign out
-          </button>
-        </div>
-      )}
+      <button
+        onClick={() => signOut()}
+        aria-label={email ? `Sign out ${email}` : 'Sign out'}
+        title="Sign out"
+        className="flex items-center justify-center w-7 h-7 shrink-0 aspect-square rounded-full bg-bg-surface border border-border hover:bg-bg-elevated transition-colors cursor-pointer text-muted"
+      >
+        <FiLogOut className="w-3.5 h-3.5" />
+      </button>
     </div>
   );
 }
 
-function SignedOutButton() {
+export function SignedOutButton() {
   const navigate = useNavigate();
+
+  // When a hosted Clerk page is configured, go straight there. The embedded
+  // /signin route stays in place for environments that have not opted in.
+  const go = (mode: 'signin' | 'signup') => {
+    if (hostedAuthConfigured) {
+      window.location.assign(hostedAuthUrl(mode));
+      return;
+    }
+    navigate(mode === 'signup' ? '/signin?mode=signup' : '/signin');
+  };
+
   return (
     <div className="flex items-center gap-1.5">
       <button
-        onClick={() => navigate('/signin')}
+        onClick={() => go('signin')}
         className="px-3 py-1.5 rounded-full bg-bg-surface border border-border hover:bg-bg-elevated transition-colors cursor-pointer text-xs font-medium text-foreground"
       >
         Sign in
       </button>
       <button
-        onClick={() => navigate('/signin?mode=signup')}
+        onClick={() => go('signup')}
         className="px-3 py-1.5 rounded-full bg-primary text-white hover:opacity-90 transition-opacity cursor-pointer text-xs font-medium"
       >
         Sign up
@@ -139,3 +138,4 @@ export default function AccountMenu() {
     />
   );
 }
+

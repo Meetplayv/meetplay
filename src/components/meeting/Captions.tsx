@@ -86,12 +86,32 @@ export default function CaptionsOverlay({ captions, mode }: Props) {
               className={`caption-enter px-3 py-1.5 rounded-lg bg-caption-bg transition-opacity ${
                 lowConf ? 'opacity-50' : ''
               }`}
-              title={lowConf ? `Low transcription confidence (${c.confidence?.toFixed(2)})` : undefined}
+              title={
+                lowConf
+                  ? `Low transcription confidence (${c.confidence?.toFixed(2)})`
+                  : undefined
+              }
             >
               {c.speakerName && (
                 <span className="text-xs font-medium text-caption-accent mr-2">{c.speakerName}</span>
               )}
-              <span className="text-sm text-caption-fg/90">{c.text}</span>
+              {/* Prefer turnText: that is the display string for the whole
+                  sentence (captionRows resolves display the same way). `text`
+                  is only the countable delta for a resumed turn, so printing
+                  it alone can show a tail fragment instead of the sentence. */}
+              <span className="text-sm text-caption-fg/90">{c.turnText ?? c.text}</span>
+              {c.revised && (
+                // The text above was replaced after NaijaVox re-heard the padgin
+                // in this span. Marked rather than silent: a reader who already
+                // parsed the English rendering would otherwise never notice the
+                // line changed. Hover shows the original for transparency.
+                <span
+                  className="ml-2 text-[10px] uppercase tracking-wide text-caption-accent/70"
+                  title={`Corrected on re-hear (${c.revised.reason}, similarity ${c.revised.similarity.toFixed(2)})\nOriginal: ${c.revised.original}`}
+                >
+                  corrected
+                </span>
+              )}
             </div>
           );
         })}

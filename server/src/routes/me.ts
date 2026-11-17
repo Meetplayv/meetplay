@@ -1,5 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { clerkEnabled, identify, identifyReadOnly } from '../auth/clerk.js';
+import { getUserById, getUserStats, listPointAwards } from '../db/queries.js';
+import { rankFor } from '../ranks.js';
 
 /**
  * Account endpoints.
@@ -75,6 +77,57 @@ export async function meRoutes(app: FastifyInstance) {
         name: id.name,
         email: id.email,
         imageUrl: id.imageUrl,
+      },
+    };
+  });
+
+  /**
+   * Profile + progression for the signed-in caller.
+   *
+   * Read-only like GET /api/me: it never creates a row, so merely opening the
+   * profile page cannot write. The rank is DERIVED from `points` on every
+   * request rather than stored, so changing the tier table in ranks.ts
+   * re-ranks every existing account at once — no backfill migration, and no
+   * chance of a stored tier drifting from the points that produced it.
+   */
+  app.get('/api/me/profile', async (req) => {
+    if (!clerkEnabled()) return { enabled: false, authenticated: false, profile: null };
+    const id = await identifyReadOnly(req.headers.authorization);
+    if (!id.userId) return { enabled: true, authenticated: false, profile: null };
+
+    const [user, stats, awards] = await Promise.all([
+      getUserById(id.userId),
+      getUserStats(id.userId),
+      listPointAwards(id.userId, 25),
+    ]);
+    // Rank comes from the LEDGER sum (getUserStats), not from the cached
+    // users.points column. The cache is a fast path that can be stale or
+    // missing; the ledger is the source of truth, so the badge and the
+    // "points earned" stat on the same page can never disagree.
+    const rank = rankFor(stats.pointsEarned);
+
+    return {
+      enabled: true,
+      authenticated: true,
+      profile: {
+        id: id.userId,
+        name: user?.name ?? id.name,
+        email: user?.email ?? id.email,
+        imageUrl: user?.image_url ?? id.imageUrl,
+        createdAt: user?.created_at ?? null,
+        rank,
+        stats,
+        // Newest first, already capped. `roomName` is null once the room was
+        // cleaned up; the award itself is kept so history never shrinks.
+        history: awards.map((a) => ({
+          id: a.id,
+          roomName: a.room_name ?? null,
+          points: a.points,
+          place: a.place,
+          players: a.players,
+          roundsPlayed: a.rounds_played,
+          createdAt: a.created_at,
+        })),
       },
     };
   });

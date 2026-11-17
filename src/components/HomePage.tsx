@@ -119,7 +119,7 @@ export default function HomePage({ onCreate }: Props) {
         </button>
 
         <RailItem icon={<FiVideo />} label="Rooms" active onClick={() => navigate('/')} />
-        <RailItem icon={<FiClock />} label="Recent" onClick={() => {}} muted />
+        <RailItem icon={<FiClock />} label="Recent" onClick={() => navigate('/recent')} muted />
         <RailItem icon={<FiLogIn />} label="Join a room" onClick={() => document.getElementById('join-code')?.focus()} />
 
         {/* Secondary pages live here, small and out of the way. */}

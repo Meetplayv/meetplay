@@ -32,8 +32,24 @@ export interface Utterance {
   turnSeq?: number;
 }
 
+/** A NaijaVox override, as emitted by the server on the /api/stt socket. */
+export interface RevisionPayload {
+  seq?: number;
+  original: string;
+  text: string;
+  reason: string;
+  similarity: number;
+  markers?: string[];
+  substitutions?: string[];
+  turnIndex?: number;
+  nvMs?: number;
+}
+
 export interface STTAdapter {
   onUtterance?: (utterance: Utterance) => void;
+  /** NaijaVox correction. Delivered on the /api/stt socket itself, not the
+   *  room socket, so the adapter is the only place that can see it. */
+  onRevision?: (revision: RevisionPayload) => void;
   /** Called when the adapter hits a user-actionable failure (e.g. mic
    *  permission denied). Lets the UI surface why nothing is being
    *  transcribed instead of failing silently. */

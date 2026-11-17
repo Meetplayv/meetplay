@@ -42,6 +42,17 @@ export interface CaptionLike {
    * different turnSeqs are different sentences.
    */
   turnSeq?: number;
+  /**
+   * Set when NaijaVox corrected this caption after it was shown. Optional so
+   * every existing adapter keeps working untouched; `collapseCaptions` passes
+   * it through to the row unchanged.
+   */
+  revised?: {
+    original: string;
+    reason: string;
+    similarity: number;
+    markers: string[];
+  };
   timestamp: number;
 }
 

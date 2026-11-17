@@ -22,6 +22,10 @@ const impl = USE_MEMORY
 export const upsertUserByClerkId = impl.upsertUserByClerkId;
 export const getUserByClerkId = impl.getUserByClerkId;
 export const getUserById = impl.getUserById;
+export const hasPointAward = impl.hasPointAward;
+export const recordPointAward = impl.recordPointAward;
+export const listPointAwards = impl.listPointAwards;
+export const getUserStats = impl.getUserStats;
 
 // ─── Rooms ──────────────────────────────────────────────────
 
@@ -54,6 +58,7 @@ export const getChatMessages = impl.getChatMessages;
 
 export const saveTranscriptEvent = impl.saveTranscriptEvent;
 export const getTranscriptEvents = impl.getTranscriptEvents;
+export const applyTranscriptCorrection = impl.applyTranscriptCorrection;
 export const deleteTranscriptEvents = impl.deleteTranscriptEvents;
 
 // ─── Abandoned-room cleanup ─────────────────────────────────
