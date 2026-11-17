@@ -21,7 +21,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { FiVideo, FiClock, FiChevronRight, FiList } from 'react-icons/fi';
+import { FiVideo, FiClock, FiChevronRight, FiList, FiTrendingUp } from 'react-icons/fi';
 import * as api from '../lib/api';
 import ThemeToggle from './ThemeToggle';
 import AccountMenu from './AccountMenu';
@@ -76,6 +76,9 @@ export default function RecentPage() {
 
   const history = useMemo(() => profile?.history ?? [], [profile]);
   const signedIn = Boolean(profile);
+  // Same object the profile page renders, from the same endpoint, derived
+  // server-side from the ledger sum. Two surfaces, one source of truth.
+  const rank = profile?.rank ?? null;
 
   const activeRooms = rooms?.filter((r) => r.state === 'active') ?? [];
   const endedRooms = rooms?.filter((r) => r.state !== 'active') ?? [];
@@ -118,6 +121,58 @@ export default function RecentPage() {
           <p className="text-sm text-muted mt-1.5">
             Rooms you've made and calls you've scored in, newest first.
           </p>
+
+          {/* ---- Rank strip: identical numbers to /profile, same response ---- */}
+          {rank && (
+            <div className="mt-6 rounded-xl border border-border bg-bg-surface px-4 py-3.5">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className="text-lg leading-none shrink-0" aria-hidden>
+                    {rank.emoji}
+                  </span>
+                  <div className="min-w-0">
+                    <p
+                      className="text-sm font-semibold leading-tight truncate"
+                      style={{ color: rank.colour }}
+                    >
+                      {rank.label}
+                    </p>
+                    <p className="text-[11px] text-muted mt-0.5 truncate">
+                      {rank.nextTier
+                        ? `${rank.toNextTier} points to the next tier`
+                        : 'Top tier reached'}
+                    </p>
+                  </div>
+                </div>
+                <div className="text-right shrink-0">
+                  <p className="text-lg font-bold tabular-nums text-foreground leading-none">
+                    {rank.points}
+                    <span className="text-[11px] font-normal text-muted ml-1">pts</span>
+                  </p>
+                  <button
+                    onClick={() => navigate('/profile')}
+                    className="mt-1 inline-flex items-center gap-1 text-[10px] text-muted hover:text-foreground transition-colors cursor-pointer"
+                  >
+                    <FiTrendingUp className="w-3 h-3" />
+                    Full profile
+                  </button>
+                </div>
+              </div>
+              <div
+                className="mt-3 h-1.5 w-full rounded-full bg-bg-elevated overflow-hidden"
+                role="progressbar"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={Math.round(rank.progress * 100)}
+                aria-label={`Progress through ${rank.tierLabel}`}
+              >
+                <div
+                  className="h-full rounded-full transition-[width] duration-500"
+                  style={{ width: `${Math.round(rank.progress * 100)}%`, backgroundColor: rank.colour }}
+                />
+              </div>
+            </div>
+          )}
 
           {loading && (
             <p className="mt-8 text-sm text-muted">
