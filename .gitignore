@@ -53,3 +53,7 @@ scripts/browser-guest-bet-debug.mjs
 scripts/game-start-probe.mjs
 _slides.txt
 _status.txt
+tsconfig.tsbuildinfo
+dist.stale-*
+scripts/_*.mjs
+scripts/_*.ts
