@@ -97,6 +97,13 @@ const quizSavedRooms = new Set<string>();
 
 export class RoomGameEngine {
   roomId: string;
+  //
+  // Set once the room is over. Every scheduler checks this before arming a
+  // new timer, because the flash loop used to outlive the meeting: it wrote a
+  // round every ~3 minutes forever, into a room that was already `ended` and
+  // that no code path would ever resolve again. That is what put ~3.5k dead
+  // rows (and the reads of them) on the Supabase egress bill.
+  private disposed = false;
   buffer: UtteranceInfo[] = [];
   currentRound: ActiveRound | null = null;
   roundCount = 0;
@@ -143,6 +150,7 @@ export class RoomGameEngine {
    * a usable word; otherwise it opens after the first few utterances.
    */
   async startPassiveGames(roomName: string | null): Promise<void> {
+    if (this.disposed) return;
     await this.refreshNames();
     if (!this.market) {
       const seed = this.pickRoomNameWord(roomName);
@@ -407,6 +415,8 @@ export class RoomGameEngine {
 
   /** Schedule the next flash round after a random delay. */
   private scheduleNextFlash(first: boolean): void {
+    // Never arm a timer on a dead engine: that is the leak itself.
+    if (this.disposed) return;
     const min = first ? FLASH_FIRST_DELAY_MIN_MS : FLASH_NEXT_DELAY_MIN_MS;
     const max = first ? FLASH_FIRST_DELAY_MAX_MS : FLASH_NEXT_DELAY_MAX_MS;
     const delay = min + Math.floor(Math.random() * (max - min));
@@ -433,6 +443,8 @@ export class RoomGameEngine {
 
   /** Open a random flash WCB window (60–120s). */
   private async openFlashRound(): Promise<void> {
+    // A timer that fires after teardown must not write a row.
+    if (this.disposed) return;
     // Only one flash at a time; never overlap with an open one
     if (this.flash && !this.flash.resolved) {
       this.scheduleNextFlash(false);
@@ -586,6 +598,10 @@ export class RoomGameEngine {
       },
     });
     console.log(`[engine:${this.roomId}] Flash WCB resolved: "${f.targetWord}" = ${actualCount} (${Math.round(f.windowMs / 1000)}s)`);
+    // endMeetingRoom resolves the open flash while tearing down. Rescheduling
+    // here would immediately re-arm the loop in a room that is about to be
+    // closed — the exact bug this guard exists to prevent.
+    if (this.disposed) return;
     this.scheduleNextFlash(false);
   }
 
@@ -1420,19 +1436,13 @@ export class RoomGameEngine {
     };
   }
 
-  async disconnect(): Promise<void> {
-    if (this.currentRound) {
-      clearTimeout(this.currentRound.endTimer);
-    }
-    if (this.bingo?.nextTimer) {
-      clearTimeout(this.bingo.nextTimer);
-    }
-    if (this.flash?.endTimer) {
-      clearTimeout(this.flash.endTimer);
-    }
-    if (this.flash?.nextTimer) {
-      clearTimeout(this.flash.nextTimer);
-    }
+  /** Mark the engine disposed and clear every timer it holds. */
+  markDisposed(): void {
+    this.disposed = true;
+    if (this.currentRound) clearTimeout(this.currentRound.endTimer);
+    if (this.bingo?.nextTimer) clearTimeout(this.bingo.nextTimer);
+    if (this.flash?.endTimer) clearTimeout(this.flash.endTimer);
+    if (this.flash?.nextTimer) clearTimeout(this.flash.nextTimer);
     if ((this as any)._flashNextTimer) {
       clearTimeout((this as any)._flashNextTimer);
       (this as any)._flashNextTimer = null;
@@ -1443,6 +1453,12 @@ export class RoomGameEngine {
         entry.endTimer = null;
       }
     }
+  }
+
+  async disconnect(): Promise<void> {
+    // Poison first, then clear: a timer already queued in the event loop must
+    // observe `disposed` when it fires, not merely be cleared here.
+    this.markDisposed();
     if (this.statsTimer) {
       clearInterval(this.statsTimer);
       this.statsTimer = null;

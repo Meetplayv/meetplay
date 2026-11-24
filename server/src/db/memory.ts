@@ -598,13 +598,17 @@ export async function createGameRound(opts: {
 }
 
 export async function getGameRounds(roomId: string) {
-  const rows: GameRoundRow[] = [];
+  const all: GameRoundRow[] = [];
   for (const g of store.gameRounds.values()) {
-    if (g.room_id === roomId) rows.push(g);
+    if (g.room_id === roomId) all.push(g);
   }
-  rows.sort((a, b) => a.started_at.localeCompare(b.started_at));
-  return rows;
+  all.sort((a, b) => a.started_at.localeCompare(b.started_at));
+  // Same ceiling as the Postgres path, so dev and prod agree on what a room
+  // read returns (see MAX_GAME_ROUNDS_PER_ROOM in pgQueries.ts).
+  return all.length > MAX_GAME_ROUNDS_PER_ROOM ? all.slice(-MAX_GAME_ROUNDS_PER_ROOM) : all;
 }
+
+const MAX_GAME_ROUNDS_PER_ROOM = 500;
 
 export async function updateGameRound(id: string, updates: Record<string, unknown>) {
   const row = store.gameRounds.get(id);

@@ -32,6 +32,12 @@ export async function endMeetingRoom(roomId: string): Promise<void> {
   // and its utterance buffer are still alive.
   const engine = getGameEngine(roomId);
   await engine.resolveMarket();
+  // Resolving re-arms the flash timer, and destroyGameEngine does NOT clear it
+  // (it deletes the map entry, but the timer closure keeps the engine alive).
+  // Mark the engine disposed BEFORE resolving so scheduleNextFlash refuses to
+  // arm a new timer — otherwise every ended meeting leaks a loop that writes a
+  // flash round every ~3 minutes forever, into a room nothing can resolve.
+  engine.markDisposed();
   await engine.resolveFlashRound();
   await engine.resolveUserMarkets();
   await engine.saveRecapQuiz();

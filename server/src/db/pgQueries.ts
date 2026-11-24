@@ -369,6 +369,12 @@ export async function getParticipantById(id: string) {
  */
 const PING_TIMEOUT_MS = Number(process.env.DB_PING_TIMEOUT_MS ?? 3000) || 3000;
 
+// Ceiling on how many game rounds a single room read can return. Real
+// meetings produce dozens; the cap only exists so an abandoned room that
+// accumulated thousands of passive rounds can never make a recap view pull
+// megabytes of egress out of Supabase.
+const MAX_GAME_ROUNDS_PER_ROOM = Number(process.env.MAX_GAME_ROUNDS_PER_ROOM ?? 500) || 500;
+
 export async function pingDb(): Promise<boolean> {
   try {
     await Promise.race([
@@ -585,9 +591,20 @@ export async function createGameRound(opts: {
 }
 
 export async function getGameRounds(roomId: string): Promise<GameRoundRow[]> {
+  // Bounded on purpose. This is the read path behind the leaderboard and the
+  // recap, and it used to be `SELECT *` with no ceiling: a room with a few
+  // thousand abandoned passive rounds made every recap view pull megabytes
+  // back out of Supabase. Egress is billed on exactly that. The cap is well
+  // above any real meeting's round count (a 2h call produces dozens).
   const { rows } = await pool.query<GameRoundRow>(
-    `SELECT * FROM game_rounds WHERE room_id = $1 ORDER BY started_at`,
-    [roomId]
+    `SELECT * FROM (
+       SELECT * FROM game_rounds
+        WHERE room_id = $1
+        ORDER BY started_at DESC
+        LIMIT $2
+     ) recent
+     ORDER BY started_at`,
+    [roomId, MAX_GAME_ROUNDS_PER_ROOM]
   );
   return rows;
 }
