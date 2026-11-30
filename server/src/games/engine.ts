@@ -2,7 +2,7 @@ import * as db from '../db/queries.js';
 import { channelManager } from '../ws/channels.js';
 import type { LeaderboardEntry } from '../ws/messages.js';
 import { makeWhoSaidThatRound, scoreWhoSaidThat, type WhoSaidThatRound } from './whoSaidThat.js';
-import { buildScrabbleRound, calculateScore as calcScrabbleScore, type ScrabbleRound } from './scrabble.js';
+import { buildScrabbleRound, toPublicScrabbleRound, calculateScore as calcScrabbleScore, type ScrabbleRound } from './scrabble.js';
 import { selectTargetWord, calculateBetScore, type WordCountBetRound } from './wordCountBet.js';
 import { computeGuessOdds, oddsMultiplier, countWordInText, type MarketBet } from './market.js';
 import {
@@ -1224,13 +1224,16 @@ export class RoomGameEngine {
       roundUtterances: [],
     };
 
-    // Broadcast round open
+    // Broadcast round open. Scrabble must NOT ship its word bank: it is the
+    // answer key, and it used to go out in this very frame.
     channelManager.broadcast(this.roomId, {
       type: 'game:round:open',
       payload: {
         roundId: roundRecord.id,
         gameType,
-        question: roundData,
+        question: gameType === 'scrabble'
+          ? toPublicScrabbleRound(roundData as ScrabbleRound)
+          : roundData,
         timeLimit: timeLimitSec,
       },
     });
@@ -1359,6 +1362,11 @@ export class RoomGameEngine {
         type: 'game:round:scored',
         payload: { roundId, results, leaderboard },
       });
+
+      // Mark the round scored. Without this the round sat at 'locked' forever
+      // and scoreRound never ran on it again — every scrabble round in the
+      // database is evidence: state=locked, score=0.
+      await db.updateGameRound(roundId, { state: 'scored' });
     } catch (e) {
       console.error(`[engine:${this.roomId}] score error:`, e);
     }
@@ -1430,7 +1438,9 @@ export class RoomGameEngine {
       roundId: this.currentRound.id,
       gameType: this.currentRound.gameType,
       state: this.currentRound.state,
-      roundData: this.currentRound.roundData,
+      roundData: this.currentRound.gameType === 'scrabble'
+        ? toPublicScrabbleRound(this.currentRound.roundData as ScrabbleRound)
+        : this.currentRound.roundData,
       timeLimit: this.currentRound.timeLimitSec,
       startedAt: new Date(this.currentRound.startedAt).toISOString(),
     };

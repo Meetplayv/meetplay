@@ -6,16 +6,30 @@ export interface ScrabbleRound {
   pool: string[];
 }
 
+/**
+ * What the CLIENT receives. `bank` is deliberately absent: it is the answer
+ * key. Shipping it meant anyone could read 367 valid words straight out of
+ * the WebSocket frame and paste them in.
+ */
+export interface ScrabblePublicRound {
+  pool: string[];
+  /** Tile count only, so the UI can render "nothing to spell yet" without leaking words. */
+  bankSize: number;
+}
+
 const MIN_WORD_LENGTH = 2;
-const POOL_MAX_LETTERS = 24;
+// 35 tiles: the original 24 left only ~25% of spoken words spellable, so
+// players could rarely form anything and submitted empty rounds.
+const POOL_MAX_LETTERS = 35;
 
 /**
  * Build a Letter Tiles round from utterances:
- *  - bank: unique words said in the meeting (lowercase, min 2 chars)
- *  - pool: letters harvested from a random subset of bank words, shuffled.
- *    Words are added greedily until the pool is full, so every harvested
- *    word is guaranteed formable from the tiles. The bank itself is NOT
- *    shown to players — they must recall words from the meeting.
+ *  - pool: letters harvested from real meeting words, shuffled.
+ *  - bank: the words a player may spell. CRITICALLY this is narrowed to the
+ *    words that can actually be built from the tiles dealt. It used to hold
+ *    every word said (~367), while the pool held ~27 letters — so ~75% of
+ *    "valid" words were unspellable and the game was unplayable.
+ *    The bank itself is never sent to the client.
  */
 export function buildScrabbleRound(utterances: UtteranceInfo[]): ScrabbleRound {
   const words = new Set<string>();
@@ -29,9 +43,8 @@ export function buildScrabbleRound(utterances: UtteranceInfo[]): ScrabbleRound {
       words.add(t);
     }
   }
-  const bank = Array.from(words).sort();
 
-  const shuffled = [...bank].sort(() => Math.random() - 0.5);
+  const shuffled = Array.from(words).sort(() => Math.random() - 0.5);
   const letters: string[] = [];
   for (const w of shuffled) {
     if (letters.length >= POOL_MAX_LETTERS) break;
@@ -43,7 +56,19 @@ export function buildScrabbleRound(utterances: UtteranceInfo[]): ScrabbleRound {
     [letters[i], letters[j]] = [letters[j], letters[i]];
   }
 
+  // Deal the tiles FIRST, then keep only words those tiles can spell. Word
+  // values must be computed against the final pool, so this filter has to
+  // come after the shuffle, not before.
+  const bank = Array.from(words)
+    .filter((w) => canFormWord(w, letters))
+    .sort();
+
   return { bank, pool: letters };
+}
+
+/** The client-safe projection of a round: tiles, never the answer key. */
+export function toPublicScrabbleRound(round: ScrabbleRound): ScrabblePublicRound {
+  return { pool: round.pool, bankSize: round.bank.length };
 }
 
 /** A word is in the bank (word must have been said in the meeting). */
@@ -73,28 +98,51 @@ export function wordPoints(word: string): number {
 }
 
 /**
+/**
  * Score a submission: length-based points per valid word (must be in the
- * bank AND spellable from the pool) + 500 uniqueness bonus if no other
+ * bank AND spellable from the pool) + a uniqueness bonus if no other
  * submission played that word.
+ *
+ * Anti-spam, all enforced here because the client is not trustworthy:
+ *  - MAX_WORDS_PER_SUBMISSION caps how many distinct words can pay out
+ *  - the uniqueness bonus is capped in total, so farming many short unique
+ *    words can't out-earn a couple of real ones
  */
+export const MAX_WORDS_PER_SUBMISSION = 12;
+export const MAX_UNIQUENESS_BONUS = 1500;
+export const UNIQUENESS_BONUS_PER_WORD = 500;
+
 export function calculateScore(
   words: string[],
   bank: string[],
   pool: string[],
   allSubmissions: Array<{ words: string[] }>
-): { points: number; uniquenessBonus: number; wordDetails: Array<{ word: string; base: number; unique: boolean }> } {
-  const uniqueWords = new Set(words.map((w) => w.toLowerCase().trim()));
+): { points: number; uniquenessBonus: number; wordDetails: Array<{ word: string; base: number; unique: boolean }>; dropped: number } {
+  const uniqueWords = new Set(words.map((w) => String(w).toLowerCase().trim()));
   let totalPoints = 0;
   let totalBonus = 0;
   const wordDetails: Array<{ word: string; base: number; unique: boolean }> = [];
+  let scoredCount = 0;
 
-  for (const w of uniqueWords) {
+  // Longest first: if a client submits more words than allowed, the cap
+  // should favour the words that actually take effort, not alphabetical luck.
+  const ordered = Array.from(uniqueWords).sort((a, b) => b.length - a.length || a.localeCompare(b));
+  let dropped = 0;
+
+  for (const w of ordered) {
     if (!validateWord(w, bank) || !canFormWord(w, pool)) continue;
+    if (scoredCount >= MAX_WORDS_PER_SUBMISSION) {
+      dropped++;
+      continue;
+    }
+    scoredCount++;
     const isUnique = !allSubmissions.some(
-      (s) => s.words.some((sw) => sw.toLowerCase().trim() === w)
+      (s) => s.words.some((sw) => String(sw).toLowerCase().trim() === w)
     );
     const base = wordPoints(w);
-    const bonus = isUnique ? 500 : 0;
+    const bonus = isUnique
+      ? Math.min(UNIQUENESS_BONUS_PER_WORD, MAX_UNIQUENESS_BONUS - totalBonus)
+      : 0;
     totalPoints += base + bonus;
     totalBonus += bonus;
     wordDetails.push({ word: w, base, unique: isUnique });
@@ -104,6 +152,7 @@ export function calculateScore(
     points: totalPoints,
     uniquenessBonus: totalBonus,
     wordDetails,
+    dropped,
   };
 }
 

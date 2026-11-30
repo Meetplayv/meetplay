@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { FiPlus, FiX, FiClock, FiCheck, FiDelete, FiRotateCcw } from 'react-icons/fi';
 import type { GameRound } from '../../types/games';
 import { getRoundTimeRemaining, formatTime } from '../../lib/games/engine';
-import { isScrabbleQuestion, validateWord, canFormWord, wordPoints } from '../../lib/games/scrabble';
+import { isScrabbleQuestion, isSpellable, wordPoints } from '../../lib/games/scrabble';
 
 interface Props {
   round: GameRound;
@@ -12,10 +12,10 @@ interface Props {
 
 /**
  * Letter Tiles — Boggle-style Meeting Scrabble.
- * The word bank is HIDDEN. The server harvests letters from real meeting
- * words into a shuffled tile pool; players spell words they remember hearing.
- * A word scores only if it was actually said in the meeting (in the bank)
- * and can be spelled from the tiles.
+ * The word bank is HIDDEN and never leaves the server: the tiles are dealt
+ * from real meeting words, and the player must recall words they heard.
+ * A word scores only if it was actually said in the meeting AND can be
+ * spelled from the tiles, which the server checks when the round resolves.
  */
 export default function MeetingScrabble({ round, onSubmit, disabled }: Props) {
   const [used, setUsed] = useState<number[]>([]);
@@ -31,12 +31,13 @@ export default function MeetingScrabble({ round, onSubmit, disabled }: Props) {
   }, [round.startedAt, round.timeLimit]);
 
   if (!isScrabbleQuestion(round.roundData)) return null;
-  const bank = round.roundData.bank;
+  const bankSize = round.roundData.bankSize;
   const pool = round.roundData.pool;
 
   const currentWord = used.map((i) => pool[i]).join('').toLowerCase();
-  const isValid =
-    currentWord.length >= 2 && validateWord(currentWord, bank) && canFormWord(currentWord, pool);
+  // The client can only verify spellability — whether the word was actually
+  // said is the server's call, made when the round is scored.
+  const isValid = isSpellable(currentWord, pool);
   const poolPoints = myWords.reduce((sum, w) => sum + wordPoints(w), 0);
 
   const clickTile = (idx: number) => {
@@ -71,7 +72,7 @@ export default function MeetingScrabble({ round, onSubmit, disabled }: Props) {
         <>
           <div>
             <p className="text-xs text-muted mb-1.5">
-              Spell words from the meeting — letters come from what's been said ({bank.length} hidden words).
+              Spell words from the meeting — letters come from what's been said ({bankSize} words possible).
             </p>
             <div className="flex flex-wrap gap-1.5">
               {pool.map((letter, idx) => (
@@ -131,8 +132,8 @@ export default function MeetingScrabble({ round, onSubmit, disabled }: Props) {
             {currentWord && (
               <span className={isValid ? 'text-success' : 'text-muted'}>
                 {isValid
-                  ? `✓ "${currentWord}" — ${wordPoints(currentWord)} pts`
-                  : `"${currentWord}" — not a word from this meeting (or can't be spelled from tiles)`}
+                  ? `✓ "${currentWord}" — ${wordPoints(currentWord)} pts (scores if it was said)`
+                  : `"${currentWord}" - can't be spelled from these tiles`}
               </span>
             )}
           </div>

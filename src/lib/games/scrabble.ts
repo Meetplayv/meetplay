@@ -8,9 +8,13 @@ export interface UtteranceLike {
 }
 
 export interface ScrabbleQuestion {
-  bank: string[];
   /** Shuffled letter tiles (duplicates possible) — the player's board. */
   pool: string[];
+  /**
+   * How many words are still possible from these tiles. The bank itself is
+   * NEVER sent to the client — it is the answer key.
+   */
+  bankSize: number;
 }
 
 const MIN_WORD_LENGTH = 2;
@@ -35,6 +39,18 @@ export function buildWordBank(utterances: UtteranceLike[]): string[] {
 export function validateWord(word: string, bank: string[]): boolean {
   const w = word.toLowerCase().trim();
   return w.length >= MIN_WORD_LENGTH && bank.includes(w);
+}
+
+/**
+ * Client-side optimistic validity check.
+ *
+ * The server no longer ships the word bank, so the client cannot know whether
+ * a word was actually said. It CAN know whether the word is spellable from the
+ * dealt tiles, so that is what it checks; the server remains authoritative on
+ * whether the word counts.
+ */
+export function isSpellable(word: string, pool: string[]): boolean {
+  return word.length >= MIN_WORD_LENGTH && canFormWord(word, pool);
 }
 
 /** Can the word be spelled with the tiles in the pool (letter counts)? */
@@ -88,7 +104,7 @@ export function calculateScore(
 export function isScrabbleQuestion(data: unknown): data is ScrabbleQuestion {
   if (!data || typeof data !== 'object') return false;
   const d = data as Record<string, unknown>;
-  return Array.isArray(d.bank) && Array.isArray(d.pool);
+  return Array.isArray(d.pool) && typeof d.bankSize === 'number';
 }
 
 export function scrabbleSubmitAnswer(words: string[]): { words: string[] } {
