@@ -29,6 +29,9 @@ interface ParticipantRow {
   joined_at: Date | string;
   livekit_identity: string | null;
   user_id: string | null;
+  /** Attendance record — separate from `name`, which is only a display handle. */
+  full_name: string | null;
+  matric_number: string | null;
 }
 
 interface TranscriptEventRow {
@@ -330,12 +333,47 @@ export async function addParticipant(opts: {
   name: string;
   isHost: boolean;
   userId?: string;
+  fullName?: string | null;
+  matricNumber?: string | null;
 }) {
   const { rows } = await pool.query(
-    `INSERT INTO participants (room_id, name, is_host, livekit_identity, user_id)
-     VALUES ($1, $2, $3, gen_random_uuid()::text, $4)
+    `INSERT INTO participants
+       (room_id, name, is_host, livekit_identity, user_id, full_name, matric_number)
+     VALUES ($1, $2, $3, gen_random_uuid()::text, $4, $5, $6)
      RETURNING *`,
-    [opts.roomId, opts.name, opts.isHost, opts.userId ?? null]
+    [
+      opts.roomId,
+      opts.name,
+      opts.isHost,
+      opts.userId ?? null,
+      opts.fullName ?? null,
+      opts.matricNumber ?? null,
+    ]
+  );
+  return rows[0];
+}
+
+/**
+ * Fill in attendance fields on an existing participant row.
+ *
+ * Deliberately COALESCE, not overwrite: the matric number is the identity the
+ * attendance sheet is keyed on, so a later join can supply a missing value but
+ * can never silently reassign a participant to a different student.
+ *
+ * Throws on unique violation (23505) so the route can answer 409 — the partial
+ * unique index is what stops the same matric number appearing twice.
+ */
+export async function updateParticipantAttendance(
+  participantId: string,
+  opts: { fullName?: string | null; matricNumber?: string | null }
+) {
+  const { rows } = await pool.query<ParticipantRow>(
+    `UPDATE participants
+        SET full_name     = coalesce(full_name, $2),
+            matric_number = coalesce(matric_number, $3)
+      WHERE id = $1
+      RETURNING *`,
+    [participantId, opts.fullName ?? null, opts.matricNumber ?? null]
   );
   return rows[0];
 }
@@ -505,6 +543,8 @@ export async function getRoomAttendance(roomId: string) {
   const { rows } = await pool.query<{
     participant_id: string;
     name: string;
+    full_name: string | null;
+    matric_number: string | null;
     sessions: number;
     seconds: number;
     first_joined_at: string;
@@ -513,6 +553,8 @@ export async function getRoomAttendance(roomId: string) {
   }>(
     `SELECT s.participant_id,
             p.name,
+            p.full_name,
+            p.matric_number,
             count(*)::int AS sessions,
             coalesce(
               sum(extract(epoch FROM (coalesce(s.left_at, now()) - s.joined_at))),
@@ -524,7 +566,7 @@ export async function getRoomAttendance(roomId: string) {
        FROM participant_sessions s
        JOIN participants p ON p.id = s.participant_id
       WHERE s.room_id = $1
-      GROUP BY s.participant_id, p.name
+      GROUP BY s.participant_id, p.name, p.full_name, p.matric_number
       ORDER BY seconds DESC`,
     [roomId]
   );
@@ -857,6 +899,7 @@ export async function getRecap(roomId: string): Promise<RecapData | null> {
   const transcript = await getTranscriptEvents(roomId);
   const gameRounds = await getGameRounds(roomId);
   const recordings = await getRoomRecordings(roomId);
+  const attendance = await getRoomAttendance(roomId);
 
   const gameRoundsWithSubs: RecapBase['gameRounds'] = await Promise.all(
     gameRounds.map(async (gr) => {
@@ -921,6 +964,21 @@ export async function getRecap(roomId: string): Promise<RecapData | null> {
       durationSec: r.duration_sec,
       startedAt: toISO(r.started_at),
       createdAt: toISO(r.created_at) ?? '',
+    })),
+    // The attendance sheet. Built from presence sessions, not from
+    // `participants` (a row there is an identity record that outlives the
+    // connection, so it cannot say how long anyone was actually present).
+    attendance: attendance.map((a) => ({
+      participantId: a.participant_id,
+      name: a.name,
+      fullName: a.full_name,
+      matricNumber: a.matric_number,
+      seconds: a.seconds,
+      sessions: a.sessions,
+      firstJoinedAt: toISO(a.first_joined_at) ?? '',
+      lastSeenAt: toISO(a.last_seen_at) ?? '',
+      stillPresent: a.still_present,
+      share: durationSec > 0 ? Math.round((a.seconds / durationSec) * 1000) / 1000 : 0,
     })),
   };
 

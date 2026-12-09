@@ -38,6 +38,7 @@ export const setRoomHost = impl.setRoomHost;
 // ─── Participants ───────────────────────────────────────────
 
 export const addParticipant = impl.addParticipant;
+export const updateParticipantAttendance = impl.updateParticipantAttendance;
 export const getParticipantsByRoom = impl.getParticipantsByRoom;
 export const getParticipantByRoomAndUser = impl.getParticipantByRoomAndUser;
 export const getParticipantById = impl.getParticipantById;

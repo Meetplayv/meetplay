@@ -386,6 +386,27 @@ const MIGRATIONS: string[] = [
   `CREATE INDEX IF NOT EXISTS idx_participant_sessions_room
      ON participant_sessions(room_id, joined_at DESC)`,
   `ALTER TABLE participant_sessions ENABLE ROW LEVEL SECURITY`,
+  // ATTENDANCE FIELDS.
+  //
+  // These are deliberately separate from `name`. `name` is a display handle
+  // (shown in chat, games, tiles, enforced unique per room); these are the
+  // academic record used to generate the attendance sheet at the end of a
+  // call. A student may appear in chat as "Chidi" and on the sheet as
+  // "Chidi Okonkwo — 2021/1234".
+  //
+  // Nullable on purpose: existing joins and host-created rows have no
+  // attendance data, and the join form may be collapsed. An empty sheet row
+  // is recoverable; a refused join because a student is missing a field is
+  // not.
+  `ALTER TABLE participants ADD COLUMN IF NOT EXISTS full_name TEXT`,
+  `ALTER TABLE participants ADD COLUMN IF NOT EXISTS matric_number TEXT`,
+  // One matric number per room. Two browsers claiming the same matric number
+  // in one lecture is either a shared laptop or a proxy-attendance attempt;
+  // either way the sheet must not contain the same student twice. The join
+  // route turns this into a clear 409 rather than a 500.
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_participants_room_matric
+     ON participants(room_id, lower(matric_number))
+     WHERE matric_number IS NOT NULL AND matric_number <> ''`,
 ];
 
 export async function runMigrations(): Promise<void> {

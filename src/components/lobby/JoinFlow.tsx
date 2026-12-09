@@ -5,7 +5,12 @@ import JoinRoom from './JoinRoom';
 
 interface Props {
   state: { room: { id: string } | null; connected: boolean };
-  onJoin: (roomId: string, name: string, password?: string) => Promise<void>;
+  onJoin: (
+    roomId: string,
+    name: string,
+    password?: string,
+    attendance?: { fullName?: string; matricNumber?: string }
+  ) => Promise<void>;
 }
 
 /**

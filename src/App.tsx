@@ -47,8 +47,13 @@ function AppRoutes() {
     return roomId;
   };
 
-  const handleJoin = async (roomId: string, name: string, password?: string) => {
-    await actions.joinRoom(roomId, name, password);
+  const handleJoin = async (
+    roomId: string,
+    name: string,
+    password?: string,
+    attendance?: { fullName?: string; matricNumber?: string }
+  ) => {
+    await actions.joinRoom(roomId, name, password, attendance);
     navigate(`/meeting/${roomId}`);
   };
 

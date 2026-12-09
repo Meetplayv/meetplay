@@ -5,6 +5,7 @@ import {
   getParticipantById,
   getParticipantByRoomAndUser,
   addParticipant,
+  updateParticipantAttendance,
   getParticipantsByRoom,
   getChatMessages,
   updateRoom,
@@ -197,6 +198,8 @@ export async function roomsRoutes(app: FastifyInstance) {
       participantName?: string;
       password?: string;
       userId?: string;
+      fullName?: string;
+      matricNumber?: string;
     };
 
     // A signed-in account (Bearer Clerk token) takes precedence over the
@@ -251,7 +254,39 @@ export async function roomsRoutes(app: FastifyInstance) {
       clearPasswordAttempts(id, ip);
     }
 
-    // HOST KICK ENFORCEMENT.
+    // ATTENDANCE RECORD.
+    //
+    // Separate from the display name above: that one is a handle, this is what
+    // goes on the sheet. Both are optional — a collapsed form or an existing
+    // join link must still work — but a matric number that IS supplied has to
+    // be unique per room, otherwise the same student can be recorded twice
+    // (shared laptop, or someone signing in for a friend). Postgres enforces it
+    // with a partial unique index, so check here first and return 409 instead
+    // of letting the insert blow up as a 500.
+    const cleanFullName =
+      typeof body.fullName === 'string' && body.fullName.trim()
+        ? cleanRoomName(body.fullName).value?.slice(0, 80) || null
+        : null;
+    const cleanMatric =
+      typeof body.matricNumber === 'string' && body.matricNumber.trim()
+        ? cleanRoomName(body.matricNumber).value?.slice(0, 40) || null
+        : null;
+
+    if (cleanMatric) {
+      const claimed = participants.find(
+        (p) =>
+          p.matric_number != null &&
+          p.matric_number.toLowerCase() === cleanMatric.toLowerCase() &&
+          p.user_id !== (body.userId ?? null)
+      );
+      if (claimed) {
+        return reply.code(409).send({
+          error: 'That matric number is already registered in this meeting.',
+        });
+      }
+    }
+
+    // Host kick enforcement.
     //
     // Deleting the participant row is not a kick on its own: this route
     // recreates it on the very next request, so a removed user simply reloads
@@ -309,7 +344,25 @@ export async function roomsRoutes(app: FastifyInstance) {
         name,
         isHost: false,
         userId: account?.userId ?? body.userId,
+        fullName: cleanFullName,
+        matricNumber: cleanMatric,
       });
+    } else if (cleanMatric || cleanFullName) {
+      // A returning attendee may fill the sheet on a later join (joined before
+      // the form existed, or collapsed it the first time). Only FILL gaps —
+      // never overwrite a stored matric number, because that is the identity
+      // the attendance sheet is keyed on.
+      try {
+        participant = await updateParticipantAttendance(participant.id, {
+          fullName: cleanFullName,
+          matricNumber: cleanMatric,
+        });
+      } catch (e) {
+        // Unique violation: someone else already holds this matric number.
+        return reply.code(409).send({
+          error: 'That matric number is already registered in this meeting.',
+        });
+      }
     }
 
     // OWNER RECOGNITION (host-rights bug).

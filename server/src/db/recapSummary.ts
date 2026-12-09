@@ -57,6 +57,34 @@ export interface RecapBase {
   }>;
   /** Call recordings for this room, newest first ([] when never recorded). */
   recordings?: RoomRecording[];
+  /**
+   * Attendance sheet: one row per person who was actually present, with TOTAL
+   * time in the call (summed across reconnects) and the academic fields
+   * captured on the join form. Ordered by time present, longest first, so the
+   * register reads the way a lecturer expects.
+   *
+   * Independent of `participants`: a row there is an identity record and
+   * survives a closed tab, so it cannot answer "how long were they here".
+   */
+  attendance?: AttendanceRow[];
+}
+
+export interface AttendanceRow {
+  participantId: string;
+  /** Display handle — what other people saw in the call. */
+  name: string;
+  /** From the join form; null when the person never filled it in. */
+  fullName: string | null;
+  matricNumber: string | null;
+  /** Total seconds present across every session in this room. */
+  seconds: number;
+  /** How many separate visits (a reconnect inside the grace window is 1). */
+  sessions: number;
+  firstJoinedAt: string;
+  lastSeenAt: string;
+  stillPresent: boolean;
+  /** Share of the meeting's wall-clock duration, 0..1, rounded to 3dp. */
+  share: number;
 }
 
 export interface LeaderboardEntry {

@@ -152,9 +152,13 @@ function JoinRoomLookup() {
         <JoinRoom
           roomId={roomId}
           hasPassword={hasPassword}
-          onJoin={async (id, name, pw) => {
-            // Route through the dedicated join flow so the app can navigate
+          onJoin={async (id, name, pw, attendance) => {
+            // Route through the dedicated join flow so the app can navigate.
+            // Attendance fields ride in the query string so they survive the
+            // hand-off — the join form is submitted once, on the other side.
             const params = new URLSearchParams({ name, password: pw || '' });
+            if (attendance?.fullName) params.set('fullName', attendance.fullName);
+            if (attendance?.matricNumber) params.set('matricNumber', attendance.matricNumber);
             window.location.hash = `#/join/${encodeURIComponent(id)}?${params.toString()}`;
           }}
         />

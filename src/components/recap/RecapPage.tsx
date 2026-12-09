@@ -5,7 +5,7 @@ import type { RecapData } from '../../lib/api';
 import {
   FiClock, FiMessageSquare, FiAward, FiUsers, FiChevronLeft,
   FiLink, FiCheck, FiSearch, FiStar, FiMessageCircle, FiDownload,
-  FiVideo, FiHeadphones,
+  FiVideo, FiHeadphones, FiUserCheck,
 } from 'react-icons/fi';
 
 interface Props {
@@ -29,6 +29,13 @@ export default function RecapPage({ roomId, onBack }: Props) {
   const [error, setError] = useState('');
   const [search, setSearch] = useState('');
   const [copied, setCopied] = useState(false);
+
+  /** Filename-safe version of the room name, for the two client-side exports. */
+  const slug = (roomName: string | null | undefined) =>
+    (roomName ?? 'meeting')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/(^-|-$)/g, '') || 'meeting';
 
   // Leaving the recap drops the stored token: it exists so the recap can open
   // right after a meeting, not to keep room access lying around afterwards.
@@ -87,6 +94,49 @@ export default function RecapPage({ roomId, onBack }: Props) {
   }, [recap, search]);
 
   /**
+   * Attendance register as a downloadable Markdown document. Markdown opens
+   * natively in Word, Google Docs and GitHub, so it covers the "pdf or word or
+   * md" ask with no server-side renderer. Client-side Blob, same as the
+   * transcript export.
+   */
+  const downloadAttendance = () => {
+    const rows = attendance;
+    if (!rows.length || !recap) return;
+    const esc = (v: string | null) => (v ? v.replace(/\|/g, '\\|') : '—');
+    const presentSec = rows.reduce((n, r) => n + r.seconds, 0);
+    const lines: string[] = [
+      `# Attendance — ${recap.room.name ?? 'Untitled meeting'}`,
+      '',
+      `- **Date:** ${new Date(recap.room.createdAt).toLocaleString()}`,
+      `- **Duration:** ${formatDuration(recap.room.duration)}`,
+      `- **Attendees:** ${rows.length}`,
+      `- **With matric number:** ${rows.filter((r) => r.matricNumber).length}`,
+      '',
+      '| # | Full Name | Matric Number | Display Name | Time Present | % of Meeting | Sessions | First Joined |',
+      '|--:|---|---|---|---|--:|--:|---|',
+    ];
+    rows.forEach((r, i) => {
+      lines.push(
+        `| ${i + 1} | ${esc(r.fullName)} | ${esc(r.matricNumber)} | ${esc(r.name)} | ` +
+          `${formatDuration(r.seconds)} | ${r.percent}% | ${r.sessions} | ${formatTime(r.firstJoinedAt)} |`
+      );
+    });
+    lines.push('', `_Total attendance time: ${formatDuration(presentSec)} across ${rows.length} attendee(s)._`);
+    if (rows.some((r) => !r.matricNumber)) {
+      lines.push('', '_Rows without a matric number did not fill in the attendance details._');
+    }
+    const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `meetplay-attendance-${slug(recap.room.name)}.md`;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  /**
    * Full meeting transcript as one downloadable text document (opens fine in
    * Word/Google Docs too). Client-side Blob — no server round trip needed.
    */
@@ -109,13 +159,8 @@ export default function RecapPage({ roomId, onBack }: Props) {
     const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
-    const slug =
-      (recap.room.name ?? 'meeting')
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/(^-|-$)/g, '') || 'meeting';
     a.href = url;
-    a.download = `meetplay-transcript-${slug}.txt`;
+    a.download = `meetplay-transcript-${slug(recap.room.name)}.txt`;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -183,6 +228,7 @@ export default function RecapPage({ roomId, onBack }: Props) {
 
   const leaderboard = recap.leaderboard ?? [];
   const keyQuotes = recap.keyQuotes ?? [];
+  const attendance = recap.attendance ?? [];
   const quizRound = recap.gameRounds.find((r) => r.gameType === 'recap_quiz');
   const gameRounds = recap.gameRounds.filter((r) => r.gameType !== 'recap_quiz');
   const quizQuestions = (quizRound?.roundData as any)?.questions;
@@ -349,6 +395,89 @@ export default function RecapPage({ roomId, onBack }: Props) {
             ))}
           </div>
         </section>
+
+        {/* 2. Attendance register — who was actually present, and for how long */}
+        {attendance.length > 0 && (
+          <section>
+            <div className="flex items-center justify-between mb-3 gap-3">
+              <h2 className="text-sm font-heading font-semibold text-foreground flex items-center gap-2">
+                <FiUserCheck className="w-4 h-4 text-primary" /> Attendance
+                <span className="text-[10px] font-normal text-muted">
+                  {attendance.length} present
+                  {attendance.some((a) => a.matricNumber)
+                    ? ` · ${attendance.filter((a) => a.matricNumber).length} with matric no.`
+                    : ''}
+                </span>
+              </h2>
+              <button
+                onClick={downloadAttendance}
+                className="flex items-center gap-1.5 text-xs font-medium text-primary hover:text-primary/80 flex-shrink-0 print:hidden"
+                title="Download the attendance sheet as Markdown (opens in Word, Google Docs, GitHub)"
+              >
+                <FiDownload className="w-3.5 h-3.5" /> Download .md
+              </button>
+            </div>
+            <div className="bg-bg-surface border border-border rounded-xl overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="text-[10px] uppercase tracking-wide text-muted border-b border-border">
+                      <th className="text-left font-semibold px-3 py-2 w-8">#</th>
+                      <th className="text-left font-semibold px-3 py-2">Name</th>
+                      <th className="text-left font-semibold px-3 py-2">Matric No.</th>
+                      <th className="text-right font-semibold px-3 py-2 whitespace-nowrap">Time</th>
+                      <th className="text-right font-semibold px-3 py-2 w-16">%</th>
+                      <th className="text-right font-semibold px-3 py-2 w-14">Visits</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border">
+                    {attendance.map((a, i) => (
+                      <tr key={a.participantId}>
+                        <td className="px-3 py-2 text-xs text-muted">{i + 1}</td>
+                        <td className="px-3 py-2">
+                          <span className="text-foreground">
+                            {a.fullName ?? a.name}
+                            {a.stillPresent && (
+                              <span className="ml-2 text-[10px] font-semibold bg-emerald-500/15 text-emerald-600 px-1.5 py-0.5 rounded">
+                                STILL IN
+                              </span>
+                            )}
+                          </span>
+                          {a.fullName && a.fullName !== a.name && (
+                            <span className="block text-[10px] text-muted">as “{a.name}”</span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2 text-xs text-foreground/80 whitespace-nowrap">
+                          {a.matricNumber ?? (
+                            <span className="text-muted/60" title="Did not fill in the attendance details on the join form">
+                              not provided
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2 text-xs text-foreground/80 text-right whitespace-nowrap" title={a.awaySeconds > 0 ? formatDuration(a.awaySeconds) + ' away' : 'Present for the whole meeting'}>
+                          {formatDuration(a.seconds)}
+                        </td>
+                        <td className="px-3 py-2 text-xs text-right">
+                          <span className={a.percent >= 80 ? 'text-emerald-600 font-medium' : a.percent >= 40 ? 'text-foreground/80' : 'text-amber-600'}>
+                            {a.percent}%
+                          </span>
+                        </td>
+                        <td className="px-3 py-2 text-xs text-muted text-right" title={`${a.sessions} separate visit(s)`}>
+                          {a.sessions}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <div className="px-3 py-2 border-t border-border text-[10px] text-muted">
+                Time is total presence across reconnects, measured from live connections — not from
+device identity.
+                {attendance.some((a) => !a.matricNumber) && ' Rows marked “not provided” skipped the attendance details.'}
+              </div>
+            </div>
+          </section>
+        )}
 
         {/* 2. Transcript (searchable) */}
         <section>

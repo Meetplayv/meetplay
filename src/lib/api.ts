@@ -103,6 +103,35 @@ export interface RecapData {
     /** Seconds until `downloadUrl` expires (null when it's a public URL). */
     urlExpiresIn?: number | null;
   }>;
+  /**
+   * Attendance register — one row per person who was actually present, with
+   * TOTAL time in the call summed across reconnects. Built from presence
+   * sessions, so it answers "how long were they here", which the
+   * `participants` identity rows cannot. Ordered by time present, longest 1st.
+   *
+   * Absent on recaps served by an older server build; treat as empty.
+   */
+  attendance?: AttendanceRow[];
+}
+
+export interface AttendanceRow {
+  participantId: string;
+  /** Display handle — what other people saw in the call. */
+  name: string;
+  /** From the join form; null when the person never filled it in. */
+  fullName: string | null;
+  matricNumber: string | null;
+  /** Total seconds present across every session in this room. */
+  seconds: number;
+  /** Separate visits (a reconnect inside the grace window counts as 1). */
+  sessions: number;
+  firstJoinedAt: string;
+  lastSeenAt: string;
+  stillPresent: boolean;
+  /** Call duration minus time present, in seconds (never negative). */
+  awaySeconds: number;
+  /** Seconds present as a percentage of the call, 0..100, rounded. */
+  percent: number;
 }
 
 export function getServerUrl(): string {
@@ -200,10 +229,16 @@ export async function createRoom(name?: string, password?: string): Promise<Crea
   return result;
 }
 
+export interface AttendanceFields {
+  fullName?: string;
+  matricNumber?: string;
+}
+
 export async function joinRoom(
   roomId: string,
   participantName: string,
-  password?: string
+  password?: string,
+  attendance?: AttendanceFields
 ): Promise<JoinRoomResult> {
   const result = await request<JoinRoomResult>(`/api/rooms/${roomId}/join`, {
     method: 'POST',
@@ -211,6 +246,8 @@ export async function joinRoom(
       participantName,
       password: password || undefined,
       userId: getUserId(),
+      fullName: attendance?.fullName || undefined,
+      matricNumber: attendance?.matricNumber || undefined,
     }),
   });
   storeRoomToken(result.token);

@@ -73,7 +73,12 @@ import type { RevisionPayload } from '../lib/stt/STTAdapter';
 
 export interface MeetingActions {
   createAndJoin: (name?: string, password?: string) => Promise<string>;
-  joinRoom: (roomId: string, name: string, password?: string) => Promise<void>;
+  joinRoom: (
+    roomId: string,
+    name: string,
+    password?: string,
+    attendance?: { fullName?: string; matricNumber?: string }
+  ) => Promise<void>;
   resumeSession: () => Promise<boolean>;
   sendChat: (content: string) => void;
   sendEmoji: (emoji: string) => void;
@@ -812,9 +817,15 @@ export function useMeeting(): [MeetingState, MeetingActions] {
     return result.room.id;
   }, [ws]);
 
-  const joinRoom = useCallback(async (roomId: string, name: string, password?: string) => {
-    intentionallyLeftRef.current = false;
-    const result = await api.joinRoom(roomId, name, password);
+  const joinRoom = useCallback(
+    async (
+      roomId: string,
+      name: string,
+      password?: string,
+      attendance?: { fullName?: string; matricNumber?: string }
+    ) => {
+      intentionallyLeftRef.current = false;
+      const result = await api.joinRoom(roomId, name, password, attendance);
     roomTokenRef.current = result.token;
     roomIdRef.current = result.room.id;
     setRoom(result.room as Room);

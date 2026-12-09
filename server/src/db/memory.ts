@@ -33,6 +33,9 @@ export interface ParticipantRow {
   joined_at: string;
   livekit_identity: string | null;
   user_id: string | null;
+  /** Attendance record — distinct from `name`, which is only a display handle. */
+  full_name: string | null;
+  matric_number: string | null;
 }
 
 /**
@@ -308,6 +311,8 @@ export async function addParticipant(opts: {
   name: string;
   isHost: boolean;
   userId?: string;
+  fullName?: string | null;
+  matricNumber?: string | null;
 }) {
   const id = uuid();
   const row: ParticipantRow = {
@@ -320,8 +325,44 @@ export async function addParticipant(opts: {
     joined_at: nowISO(),
     livekit_identity: uuid(),
     user_id: opts.userId ?? null,
+    full_name: opts.fullName ?? null,
+    matric_number: opts.matricNumber ?? null,
   };
   store.participants.set(id, row);
+  return row;
+}
+
+/**
+ * Fill in attendance fields on an existing participant row (memory backend).
+ *
+ * Mirrors the Postgres COALESCE version: a later join may supply a missing
+ * value, but a stored matric number is never reassigned. Here the uniqueness
+ * rule is enforced in code because there is no index — the route also checks,
+ * this is the belt to that braces.
+ */
+export async function updateParticipantAttendance(
+  participantId: string,
+  opts: { fullName?: string | null; matricNumber?: string | null }
+) {
+  const row = store.participants.get(participantId);
+  if (!row) return undefined;
+
+  if (!row.matric_number && opts.matricNumber) {
+    const clash = [...store.participants.values()].find(
+      (p) =>
+        p.room_id === row.room_id &&
+        p.id !== row.id &&
+        p.matric_number != null &&
+        p.matric_number.toLowerCase() === opts.matricNumber!.toLowerCase()
+    );
+    if (clash) {
+      throw new Error('matric_number_conflict');
+    }
+    row.matric_number = opts.matricNumber;
+  }
+  if (!row.full_name && opts.fullName) {
+    row.full_name = opts.fullName;
+  }
   return row;
 }
 
@@ -466,6 +507,8 @@ export async function getRoomAttendance(roomId: string) {
     {
       participant_id: string;
       name: string;
+      full_name: string | null;
+      matric_number: string | null;
       sessions: number;
       seconds: number;
       first_joined_at: string;
@@ -486,6 +529,8 @@ export async function getRoomAttendance(roomId: string) {
       byParticipant.set(s.participant_id, {
         participant_id: s.participant_id,
         name: p.name,
+        full_name: p.full_name ?? null,
+        matric_number: p.matric_number ?? null,
         sessions: 1,
         seconds: secs,
         first_joined_at: s.joined_at,
@@ -875,6 +920,7 @@ export async function getRecap(roomId: string): Promise<RecapData | null> {
   const transcript = await getTranscriptEvents(roomId);
   const gameRounds = await getGameRounds(roomId);
   const recordings = await getRoomRecordings(roomId);
+  const attendance = await getRoomAttendance(roomId);
 
   const gameRoundsWithSubs: RecapBase['gameRounds'] = await Promise.all(
     gameRounds.map(async (gr) => {
@@ -943,6 +989,21 @@ export async function getRecap(roomId: string): Promise<RecapData | null> {
       durationSec: r.duration_sec,
       startedAt: r.started_at,
       createdAt: r.created_at,
+    })),
+    // The attendance sheet. Built from presence sessions, not from
+    // `participants` (a row there is an identity record that outlives the
+    // connection, so it cannot say how long anyone was actually present).
+    attendance: attendance.map((a) => ({
+      participantId: a.participant_id,
+      name: a.name,
+      fullName: a.full_name,
+      matricNumber: a.matric_number,
+      seconds: a.seconds,
+      sessions: a.sessions,
+      firstJoinedAt: a.first_joined_at,
+      lastSeenAt: a.last_seen_at,
+      stillPresent: a.still_present,
+      share: durationSec > 0 ? Math.round((a.seconds / durationSec) * 1000) / 1000 : 0,
     })),
   };
 
