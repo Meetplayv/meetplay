@@ -35,6 +35,20 @@ export interface ParticipantRow {
   user_id: string | null;
 }
 
+/**
+ * One continuous stretch of presence. `left_at === null` means still in the
+ * call. A reconnect extends this row (see openParticipantSession) so total
+ * attendance is never split by a dropped socket.
+ */
+export interface ParticipantSessionRow {
+  id: string;
+  room_id: string;
+  participant_id: string;
+  joined_at: string;
+  last_seen_at: string;
+  left_at: string | null;
+}
+
 export interface ChatMessageRow {
   id: string;
   room_id: string;
@@ -115,6 +129,10 @@ class InMemoryStore {
   // Keyed `${roomId}:${userId}` — a host kick must survive the reload that
   // follows it, or the join route simply recreates the participant row.
   roomBans = new Map<string, RoomBanRow>();
+  // Presence/attendance sessions. Mirrors participant_sessions in Postgres so
+  // dev (memory) and prod (Postgres) behave identically — the divergence that
+  // hid earlier bugs in this project.
+  participantSessions = new Map<string, ParticipantSessionRow>();
 }
 
 const store = new InMemoryStore();
@@ -350,6 +368,140 @@ export async function banParticipant(opts: {
 
 export async function isBannedFromRoom(roomId: string, userId: string) {
   return store.roomBans.has(`${roomId}:${userId}`);
+}
+
+// ─── Presence sessions (attendance) ──────────────────────────
+
+/**
+ * Grace window that keeps a session attachable after the socket drops.
+ *
+ * Attendance is TOTAL time in the call, so a student whose wifi blinks for a
+ * few minutes must not have their 2-hour lecture split into two shorter
+ * visits. Within this window a reconnect REOPENS the same row instead of
+ * starting a new one. Outside it the person really left, and a later return
+ * is a genuinely separate visit.
+ * Env: SESSION_RECONNECT_GRACE_SEC (default 300 = 5 minutes).
+ */
+function reconnectGraceSec(): number {
+  return Number(process.env.SESSION_RECONNECT_GRACE_SEC ?? 300) || 300;
+}
+
+/**
+ * Called when a socket attaches. Reopens a just-closed session (a reconnect)
+ * or opens a new one. Returns the session row.
+ */
+export async function openParticipantSession(roomId: string, participantId: string) {
+  const open = [...store.participantSessions.values()].find(
+    (s) => s.participant_id === participantId && s.left_at === null
+  );
+  if (open) {
+    open.last_seen_at = nowISO();
+    return open;
+  }
+
+  // No open row: did they just drop? Reopen the latest one so attendance stays
+  // continuous across a wifi blip.
+  const cutoff = Date.now() - reconnectGraceSec() * 1000;
+  const recent = [...store.participantSessions.values()]
+    .filter(
+      (s) =>
+        s.participant_id === participantId &&
+        s.room_id === roomId &&
+        s.left_at !== null &&
+        new Date(s.left_at).getTime() > cutoff
+    )
+    .sort((a, b) => Date.parse(b.joined_at) - Date.parse(a.joined_at))[0];
+
+  if (recent) {
+    recent.left_at = null;
+    recent.last_seen_at = nowISO();
+    return recent;
+  }
+
+  const row: ParticipantSessionRow = {
+    id: uuid(),
+    room_id: roomId,
+    participant_id: participantId,
+    joined_at: nowISO(),
+    last_seen_at: nowISO(),
+    left_at: null,
+  };
+  store.participantSessions.set(row.id, row);
+  return row;
+}
+
+export async function touchParticipantSession(participantId: string) {
+  for (const s of store.participantSessions.values()) {
+    if (s.participant_id === participantId && s.left_at === null) {
+      s.last_seen_at = nowISO();
+    }
+  }
+}
+
+export async function closeParticipantSession(participantId: string) {
+  const ts = nowISO();
+  for (const s of store.participantSessions.values()) {
+    if (s.participant_id === participantId && s.left_at === null) {
+      s.left_at = ts;
+    }
+  }
+}
+
+export async function closeStaleParticipantSessions(roomId: string, staleSeconds: number) {
+  const cutoff = Date.now() - staleSeconds * 1000;
+  let closed = 0;
+  for (const s of store.participantSessions.values()) {
+    if (s.room_id !== roomId || s.left_at !== null) continue;
+    if (new Date(s.last_seen_at).getTime() < cutoff) {
+      s.left_at = s.last_seen_at;
+      closed++;
+    }
+  }
+  return closed;
+}
+
+export async function getRoomAttendance(roomId: string) {
+  const byParticipant = new Map<
+    string,
+    {
+      participant_id: string;
+      name: string;
+      sessions: number;
+      seconds: number;
+      first_joined_at: string;
+      last_seen_at: string;
+      still_present: boolean;
+    }
+  >();
+
+  for (const s of store.participantSessions.values()) {
+    if (s.room_id !== roomId) continue;
+    const p = store.participants.get(s.participant_id);
+    if (!p) continue;
+    const end = s.left_at ? new Date(s.left_at).getTime() : Date.now();
+    const secs = Math.max(0, Math.round((end - new Date(s.joined_at).getTime()) / 1000));
+
+    const acc = byParticipant.get(s.participant_id);
+    if (!acc) {
+      byParticipant.set(s.participant_id, {
+        participant_id: s.participant_id,
+        name: p.name,
+        sessions: 1,
+        seconds: secs,
+        first_joined_at: s.joined_at,
+        last_seen_at: s.last_seen_at,
+        still_present: s.left_at === null,
+      });
+    } else {
+      acc.sessions++;
+      acc.seconds += secs;
+      if (s.joined_at < acc.first_joined_at) acc.first_joined_at = s.joined_at;
+      if (s.last_seen_at > acc.last_seen_at) acc.last_seen_at = s.last_seen_at;
+      if (s.left_at === null) acc.still_present = true;
+    }
+  }
+
+  return [...byParticipant.values()].sort((a, b) => b.seconds - a.seconds);
 }
 
 export async function removeParticipant(id: string) {

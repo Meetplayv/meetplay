@@ -363,6 +363,29 @@ const MIGRATIONS: string[] = [
      ON point_awards(user_id, room_id) WHERE room_id IS NOT NULL`,
   `CREATE INDEX IF NOT EXISTS idx_point_awards_user ON point_awards(user_id, created_at DESC)`,
   `ALTER TABLE point_awards ENABLE ROW LEVEL SECURITY`,
+
+  // ── Presence sessions (attendance) ────────────────────────────────────
+  // One row per continuous stretch of attendance. A reconnect EXTENDS the open
+  // row instead of starting a new one, because attendance is total time in
+  // the call, not a list of visits: a student whose wifi blips for 3 minutes
+  // was present for the whole lecture, and splitting their record would
+  // under-count them.
+  `CREATE TABLE IF NOT EXISTS participant_sessions (
+     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+     room_id UUID REFERENCES rooms(id) ON DELETE CASCADE,
+     participant_id UUID REFERENCES participants(id) ON DELETE CASCADE,
+     joined_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+     last_seen_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+     left_at TIMESTAMPTZ
+   )`,
+  // At most ONE open session per participant. This partial unique index is
+  // the whole idempotency guarantee: reconnects, double-fires and racing
+  // close/open events can't produce two open rows for the same person.
+  `CREATE UNIQUE INDEX IF NOT EXISTS idx_participant_sessions_open
+     ON participant_sessions(participant_id) WHERE left_at IS NULL`,
+  `CREATE INDEX IF NOT EXISTS idx_participant_sessions_room
+     ON participant_sessions(room_id, joined_at DESC)`,
+  `ALTER TABLE participant_sessions ENABLE ROW LEVEL SECURITY`,
 ];
 
 export async function runMigrations(): Promise<void> {

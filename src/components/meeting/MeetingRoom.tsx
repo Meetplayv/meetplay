@@ -16,6 +16,39 @@ import GamesPanel from '../games/GamesPanel';
 import { RoomContext, RoomAudioRenderer } from '@livekit/components-react';
 import { RoomEvent, type Participant as LKParticipant } from 'livekit-client';
 import type { GameRound } from '../../types/games';
+import { applyAudioSubscriptionPolicy } from '../../lib/livekit';
+import type { Room as LKRoom } from 'livekit-client';
+
+/**
+ * Keeps remote-audio subscriptions in step with room size.
+ *
+ * Renders nothing; it only exists so the policy can re-run on the events that
+ * change the answer (someone joins, leaves, mutes or unmutes). Above
+ * AUDIO_SUBSCRIPTION_GATE the client decodes only mics that are unmuted, which
+ * is what stops a 50-person lecture from melting every browser's audio mixer.
+ */
+function AudioSubscriptionGate({ room }: { room: LKRoom }) {
+  useEffect(() => {
+    const sync = () => applyAudioSubscriptionPolicy(room);
+
+    sync();
+    room.on(RoomEvent.ParticipantConnected, sync);
+    room.on(RoomEvent.ParticipantDisconnected, sync);
+    room.on(RoomEvent.TrackPublished, sync);
+    room.on(RoomEvent.TrackMuted, sync);
+    room.on(RoomEvent.TrackUnmuted, sync);
+
+    return () => {
+      room.off(RoomEvent.ParticipantConnected, sync);
+      room.off(RoomEvent.ParticipantDisconnected, sync);
+      room.off(RoomEvent.TrackPublished, sync);
+      room.off(RoomEvent.TrackMuted, sync);
+      room.off(RoomEvent.TrackUnmuted, sync);
+    };
+  }, [room]);
+
+  return null;
+}
 
 /** Personal transcript-panel preference. Local, never sent to the server. */
 const TRANSCRIPT_MODE_KEY = 'meetplay.transcript-mode';
@@ -32,7 +65,11 @@ export default function MeetingRoom({ state, actions, onLeave }: Props) {
   const [showParticipants, setShowParticipants] = useState(false);
   const [showGames, setShowGames] = useState(false);
   const [consentShown, setConsentShown] = useState(false);
-  const [micMuted, setMicMuted] = useState(false);
+  // Join muted. The user asked for this explicitly: in a lecture nobody goes on
+  // air by accident, and an unpublished mic is the single biggest audio-load
+  // win. `true` here matches the connection behaviour in lib/livekit.ts, which
+  // no longer publishes a mic track on connect.
+  const [micMuted, setMicMuted] = useState(true);
   const [sttError, setSttError] = useState<string | null>(null);
   const [sttLevel, setSttLevel] = useState(0);
   const [screenShareError, setScreenShareError] = useState<string | null>(null);
@@ -464,6 +501,13 @@ export default function MeetingRoom({ state, actions, onLeave }: Props) {
                   track to an <audio> element. Without this, remote audio is
                   received by the SDK but never played: total silence. */}
               <RoomAudioRenderer />
+              {/* Room-size audio gate. Above AUDIO_SUBSCRIPTION_GATE (15)
+                  publishers we stop decoding mics that cannot make a sound:
+                  a muted participant is subscribed to for nothing, and 50 of
+                  them is what made the lecture audio scratchy and layered.
+                  Below the gate everyone stays subscribed, so a small call
+                  still hears cross-talk normally. */}
+              <AudioSubscriptionGate room={liveKitRoom} />
               {viewMode === 'grid' ? (
                 <VideoGrid
           onSpeakerClick={(id) => {

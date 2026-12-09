@@ -206,9 +206,51 @@ function isRetryableError(msg: string): boolean {
 }
 
 /**
+ * Selective audio above this many publishers.
+ *
+ * Below the gate everyone is subscribed to everyone: a normal call, and the
+ * only way to hear cross-talk the way a room does.
+ *
+ * Above it the room is a lecture. A 50-way call means every client decodes 50
+ * Opus streams, which is what made audio "scratchy" (dropped frames) and
+ * "layered" (50 voices arriving on 50 different RTTs at once). Past the gate we
+ * drop to just the people who are actually speaking: anyone unmuted. Clients
+ * then decode a handful of streams instead of fifty.
+ */
+export const AUDIO_SUBSCRIPTION_GATE = 15;
+
+/**
+ * Subscribe/unsubscribe remote audio according to room size.
+ *
+ * Idempotent and cheap to call on every roster change. Never touches the
+ * local participant's own publications.
+ *
+ * Small room  → subscribe to every microphone (normal meeting).
+ * Large room  → subscribe only to unmuted mics; a muted tile is silent anyway,
+ *               so decoding it buys nothing and costs a decoder per person.
+ *               Unmuting is therefore enough to be heard — no extra step.
+ *
+ * Returns true when the room is above the gate, so callers can report it.
+ */
+export function applyAudioSubscriptionPolicy(room: Room): boolean {
+  const remote = [...room.remoteParticipants.values()];
+  const large = remote.length + 1 > AUDIO_SUBSCRIPTION_GATE;
+
+  for (const participant of remote) {
+    for (const pub of participant.audioTrackPublications.values()) {
+      const shouldSubscribe = large ? !pub.isMuted : true;
+      if (pub.isSubscribed !== shouldSubscribe) {
+        pub.setSubscribed(shouldSubscribe);
+      }
+    }
+  }
+  return large;
+}
+
+/**
  * Resolve the LiveKit server URL that the browser can actually reach.
  *
- * Priority:
+ * Resolution path:
  *  1. `VITE_LIVEKIT_URL` env var (explicit client-side override, baked at build time).
  *  2. Server-provided URL — but only if it is NOT the default localhost fallback,
  *     because `ws://localhost:7880` refers to the user's own machine when running
@@ -267,8 +309,11 @@ export async function connectToLiveKit(
   _identity: string,
   _participantName: string,
   token: string,
-  url?: string
+  url?: string,
+  opts: { publishMedia?: boolean } = {}
 ): Promise<LiveKitConnection> {
+  // Default to the lecture-safe minimum: nobody goes on air until they say so.
+  const publishMedia = opts.publishMedia ?? false;
   const livekitUrl = resolveLiveKitUrl(url);
 
   // Quick probe: if LiveKit isn't reachable through the proxy, fail fast
@@ -289,19 +334,32 @@ export async function connectToLiveKit(
     // Timeout/retry options are passed per-connect (RoomConnectOptions).
     await room.connect(livekitUrl, token, CONNECT_OPTIONS);
 
-    // Publish local media right away (standard meeting behavior: you join
-    // with mic + camera on). Toggling the ControlBar buttons later works
-    // the same way. Failures (permission denied / no device) are non-fatal
-    // — the user can still join and enable media manually.
-    try {
-      await room.localParticipant.setMicrophoneEnabled(true, AUDIO_CAPTURE_OPTIONS);
-    } catch (e) {
-      console.warn('[livekit] mic auto-enable failed:', (e as Error)?.message ?? e);
-    }
-    try {
-      await room.localParticipant.setCameraEnabled(true);
-    } catch (e) {
-      console.warn('[livekit] camera auto-enable failed:', (e as Error)?.message ?? e);
+    // JOIN MUTED, CAMERA OFF — deliberately the opposite of a casual call.
+    //
+    // We join with no published mic or camera track at all. Two reasons:
+    //   1. Audio load. A 40-person lecture where everyone is live means every
+    //      client decodes 40 Opus streams; that is what made audio scratchy.
+    //      Unpublished tracks are not sent, so the room stays quiet and cheap.
+    //   2. Privacy and accidental noise. Nobody is audible or visible before
+    //      they choose to be — a mic that is merely muted still publishes.
+    //
+    // Publishing happens later, on the explicit toggle:
+    //   (a) ControlBar unmute/camera buttons for a single participant
+    //   (b) 'mute-all' / 'camera-all' from the host
+    //
+    // `publishMedia: true` exists for the host if a future flow needs to join
+    // live (e.g. resuming a broadcast); nothing passes it today.
+    if (publishMedia) {
+      try {
+        await room.localParticipant.setMicrophoneEnabled(true, AUDIO_CAPTURE_OPTIONS);
+      } catch (e) {
+        console.warn('[livekit] mic auto-enable failed:', (e as Error)?.message ?? e);
+      }
+      try {
+        await room.localParticipant.setCameraEnabled(true);
+      } catch (e) {
+        console.warn('[livekit] camera auto-enable failed:', (e as Error)?.message ?? e);
+      }
     }
 
     // Unlock audio playback (browser autoplay policy). Called right after
@@ -339,7 +397,7 @@ export async function connectToLiveKitWithRetry(
   participantName: string,
   token: string,
   url?: string,
-  opts: LiveKitRetryOptions = {}
+  opts: LiveKitRetryOptions & { publishMedia?: boolean } = {}
 ): Promise<LiveKitConnection> {
   const maxAttempts = opts.maxAttempts ?? 4;
   const baseDelayMs = opts.baseDelayMs ?? 1_500;
@@ -348,7 +406,9 @@ export async function connectToLiveKitWithRetry(
   let last: LiveKitConnection | null = null;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    last = await connectToLiveKit(roomName, identity, participantName, token, url);
+    last = await connectToLiveKit(roomName, identity, participantName, token, url, {
+      publishMedia: opts.publishMedia,
+    });
     if (!last.error) return last;
 
     // Permanent error — do not burn retries on auth failures.
@@ -380,7 +440,7 @@ export async function reconnectLiveKit(
   participantName: string,
   token: string,
   url: string,
-  opts: LiveKitRetryOptions & { shouldStop?: () => boolean } = {}
+  opts: LiveKitRetryOptions & { shouldStop?: () => boolean; publishMedia?: boolean } = {}
 ): Promise<LiveKitConnection | null> {
   const maxAttempts = opts.maxAttempts ?? 5;
   const baseDelayMs = opts.baseDelayMs ?? 2_000;
@@ -389,7 +449,9 @@ export async function reconnectLiveKit(
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     if (opts.shouldStop?.()) return null;
 
-    const result = await connectToLiveKit(roomName, identity, participantName, token, url);
+    const result = await connectToLiveKit(roomName, identity, participantName, token, url, {
+      publishMedia: opts.publishMedia,
+    });
     if (!result.error) return result;
     if (!isRetryableError(result.error)) return null;
 

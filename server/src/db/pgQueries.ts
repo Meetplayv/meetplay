@@ -395,6 +395,142 @@ export async function removeParticipant(id: string) {
   await pool.query(`DELETE FROM participants WHERE id = $1`, [id]);
 }
 
+// ─── Presence sessions (attendance) ──────────────────────────
+//
+// `participants` answers "who was in this room", never "who is here now" or
+// "for how long" — the row survives the connection. These helpers record the
+// time dimension so capacity AND attendance can both be answered truthfully.
+
+/**
+ * Grace window that keeps a session attachable after the socket drops.
+ *
+ * Attendance is TOTAL time in the call, so a student whose wifi blinks for a
+ * few minutes must not have their 2-hour lecture split into two shorter
+ * visits. Within this window a reconnect REOPENS the same row (left_at is
+ * cleared) instead of starting a new one. Outside it, the person really left
+ * and a later return is a genuinely separate visit.
+ * Env: SESSION_RECONNECT_GRACE_SEC (default 300 = 5 minutes).
+ */
+function reconnectGraceSec(): number {
+  return Number(process.env.SESSION_RECONNECT_GRACE_SEC ?? 300) || 300;
+}
+
+/**
+ * Called when a socket attaches. Reopens a just-closed session (reconnect) or
+ * opens a new one. Returns the session row.
+ */
+export async function openParticipantSession(roomId: string, participantId: string) {
+  const { rows } = await pool.query(
+    `INSERT INTO participant_sessions (room_id, participant_id)
+     VALUES ($1, $2)
+     ON CONFLICT (participant_id) WHERE left_at IS NULL
+       DO UPDATE SET last_seen_at = now()
+     RETURNING *`,
+    [roomId, participantId]
+  );
+  if (rows[0]) return rows[0];
+
+  // No open row: did they just drop? Reopen the most recent one so the
+  // attendance stays continuous.
+  const reopened = await pool.query(
+    `UPDATE participant_sessions
+        SET left_at = NULL, last_seen_at = now()
+      WHERE id = (
+        SELECT id FROM participant_sessions
+         WHERE participant_id = $1 AND room_id = $2
+         ORDER BY joined_at DESC LIMIT 1
+      )
+        AND left_at > now() - ($3 || ' seconds')::interval
+      RETURNING *`,
+    [participantId, roomId, String(reconnectGraceSec())]
+  );
+  if (reopened.rows[0]) return reopened.rows[0];
+
+  const fresh = await pool.query(
+    `INSERT INTO participant_sessions (room_id, participant_id)
+     VALUES ($1, $2) RETURNING *`,
+    [roomId, participantId]
+  );
+  return fresh.rows[0];
+}
+
+/** Heartbeat while connected, so a crashed process leaves a bounded gap. */
+export async function touchParticipantSession(participantId: string) {
+  await pool.query(
+    `UPDATE participant_sessions SET last_seen_at = now()
+      WHERE participant_id = $1 AND left_at IS NULL`,
+    [participantId]
+  );
+}
+
+/**
+ * Called when a socket closes. Stamps `left_at` so the open session closes.
+ * The row is KEPT: it is the attendance record.
+ */
+export async function closeParticipantSession(participantId: string) {
+  await pool.query(
+    `UPDATE participant_sessions SET left_at = now()
+      WHERE participant_id = $1 AND left_at IS NULL`,
+    [participantId]
+  );
+}
+
+/**
+ * Safety net for sessions whose close event never arrived (process restart,
+ * killed container). Closes open rows that stopped heartbeating this room.
+ * `staleSeconds` should be well above the heartbeat interval.
+ */
+export async function closeStaleParticipantSessions(roomId: string, staleSeconds: number) {
+  const { rowCount } = await pool.query(
+    `UPDATE participant_sessions
+        SET left_at = last_seen_at
+      WHERE room_id = $1
+        AND left_at IS NULL
+        AND last_seen_at < now() - ($2 || ' seconds')::interval`,
+    [roomId, String(staleSeconds)]
+  );
+  return rowCount ?? 0;
+}
+
+/**
+ * Total presence per participant in a room.
+ *
+ * A reconnecting student keeps ONE session row (see openParticipantSession),
+ * so `sum` of the durations is their real attendance — a 3-minute wifi blip
+ * does not carve their record into two shorter visits.
+ *
+ * Open sessions measure to `now()`, so attendance is live during a call.
+ */
+export async function getRoomAttendance(roomId: string) {
+  const { rows } = await pool.query<{
+    participant_id: string;
+    name: string;
+    sessions: number;
+    seconds: number;
+    first_joined_at: string;
+    last_seen_at: string;
+    still_present: boolean;
+  }>(
+    `SELECT s.participant_id,
+            p.name,
+            count(*)::int AS sessions,
+            coalesce(
+              sum(extract(epoch FROM (coalesce(s.left_at, now()) - s.joined_at))),
+              0
+            )::int AS seconds,
+            min(s.joined_at) AS first_joined_at,
+            max(s.last_seen_at) AS last_seen_at,
+            bool_or(s.left_at IS NULL) AS still_present
+       FROM participant_sessions s
+       JOIN participants p ON p.id = s.participant_id
+      WHERE s.room_id = $1
+      GROUP BY s.participant_id, p.name
+      ORDER BY seconds DESC`,
+    [roomId]
+  );
+  return rows;
+}
+
 /**
  * Durable record that a host removed someone on purpose.
  *

@@ -69,6 +69,31 @@ class ChannelManager {
     return ch ? ch.participants.size : 0;
   }
 
+  /**
+   * Live presence, not row count.
+   *
+   * `participants` rows are identity records: a closed tab or a dropped socket
+   * never deletes them, so counting rows made a room report "at capacity" with
+   * a fraction of that many people actually connected - and every failed join
+   * or refresh added another ghost. Only sockets that are still OPEN count as
+   * present.
+   */
+  getLiveParticipantCount(roomId: string): number {
+    const ch = this.rooms.get(roomId);
+    if (!ch) return 0;
+    let count = 0;
+    for (const entry of ch.participants.values()) {
+      if (entry.ws.readyState === WebSocket.OPEN) count++;
+    }
+    return count;
+  }
+
+  /** True when this specific participant currently holds an open socket. */
+  isLive(roomId: string, participantId: string): boolean {
+    const entry = this.rooms.get(roomId)?.participants.get(participantId);
+    return entry?.ws.readyState === WebSocket.OPEN;
+  }
+
   getParticipantIds(roomId: string): string[] {
     const ch = this.rooms.get(roomId);
     return ch ? Array.from(ch.participants.keys()) : [];

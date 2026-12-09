@@ -57,3 +57,6 @@ tsconfig.tsbuildinfo
 dist.stale-*
 scripts/_*.mjs
 scripts/_*.ts
+
+# Scratch probe output from proof scripts (scripts/_*-proof.mjs)
+scripts/.probe-*/

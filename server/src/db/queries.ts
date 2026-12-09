@@ -61,6 +61,17 @@ export const getTranscriptEvents = impl.getTranscriptEvents;
 export const applyTranscriptCorrection = impl.applyTranscriptCorrection;
 export const deleteTranscriptEvents = impl.deleteTranscriptEvents;
 
+// ─── Presence Sessions (attendance) ─────────────────────────
+// One row per continuous stretch of presence. Attendance is the total time a
+// person was in the call, so these are DERIVED from session rows and never
+// from `participants` rows (which outlive the connection).
+
+export const openParticipantSession = impl.openParticipantSession;
+export const touchParticipantSession = impl.touchParticipantSession;
+export const closeParticipantSession = impl.closeParticipantSession;
+export const closeStaleParticipantSessions = impl.closeStaleParticipantSessions;
+export const getRoomAttendance = impl.getRoomAttendance;
+
 // ─── Abandoned-room cleanup ─────────────────────────────────
 
 export const cleanupAbandonedRooms = impl.cleanupAbandonedRooms;

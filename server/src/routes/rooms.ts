@@ -211,7 +211,23 @@ export async function roomsRoutes(app: FastifyInstance) {
     }
 
     const participants = await getParticipantsByRoom(id);
-    if (participants.length >= MAX_PARTICIPANTS) {
+
+    // CAPACITY IS LIVE PRESENCE, NOT ROW COUNT.
+    //
+    // `participants` rows are identity records and are never deleted when a
+    // tab closes or wifi drops, so the row count only ever grows. A lecture
+    // that reached 50 rows reported "at capacity" while a fraction of that
+    // many people were actually connected, and each failed join/refresh left
+    // another ghost behind - so the room became permanently unjoinable.
+    // Count sockets that are still open instead. A reconnecting user is
+    // excluded because they are taking back their own slot, not a new one.
+    const existingRow = body.userId
+      ? participants.find((p) => p.user_id === body.userId)
+      : undefined;
+    const alreadyPresent =
+      existingRow != null && channelManager.isLive(id, existingRow.id);
+    const liveCount = channelManager.getLiveParticipantCount(id);
+    if (!alreadyPresent && liveCount >= MAX_PARTICIPANTS) {
       return reply.code(403).send({ error: 'Room at capacity' });
     }
 

@@ -13,6 +13,10 @@ import {
   updateParticipantMuted,
   updateParticipantCamera,
   banParticipant,
+  openParticipantSession,
+  touchParticipantSession,
+  closeParticipantSession,
+  closeStaleParticipantSessions,
 } from '../db/queries.js';
 import { channelManager } from './channels.js';
 
@@ -34,6 +38,14 @@ import {
 import { isRecording, recordingAvailability, startRecording, stopRecordingAndSave } from '../livekit/recording.js';
 import { presignRecordingUrl } from '../storage/presign.js';
 import { omniClient } from '../intelligence/omniClient.js';
+
+// Presence heartbeat: how often an attached socket refreshes its session row.
+// A process that dies without firing 'close' leaves at most this much
+// unattributed time, and the stale sweep uses the same order of magnitude.
+const SESSION_HEARTBEAT_MS = Number(process.env.SESSION_HEARTBEAT_MS ?? 30_000) || 30_000;
+// A session that has not heartbeated for this long is treated as ended. Kept
+// generously above the heartbeat so a slow tick never ends a live session.
+const SESSION_STALE_SEC = Number(process.env.SESSION_STALE_SEC ?? 120) || 120;
 
 // Track host disconnect timers: roomId -> { hostId, timer }
 const hostTimers = new Map<string, { hostId: string; timer: NodeJS.Timeout }>();
@@ -350,6 +362,21 @@ export async function wsHandler(socket: WebSocket, request: FastifyRequest) {
     if (participant.is_host) {
       scheduleHostPromotion(roomId, participantId);
     }
+
+    // PRESENCE: close this person's attendance session.
+    //
+    // The participants ROW deliberately survives (a refresh or a wifi blip
+    // must not cost someone their identity, host status, or chat history),
+    // but presence over time is tracked separately so capacity reads live
+    // sockets and attendance reads real duration. The row is stamped with
+    // `left_at`, never deleted — it IS the attendance record.
+    if (heartbeat) {
+      clearInterval(heartbeat);
+      heartbeat = null;
+    }
+    void closeParticipantSession(participantId).catch((e) => {
+      console.warn('[presence] close session failed:', (e as Error)?.message ?? e);
+    });
   });
 
   // Metering state for this connection and its room.
@@ -361,6 +388,28 @@ export async function wsHandler(socket: WebSocket, request: FastifyRequest) {
   // Join channel
   channelManager.join(roomId, participantId, participant.name, socket);
   registerConnection(roomId, participantId);
+
+  // PRESENCE: open (or extend) this person's attendance session.
+  //
+  // Deliberately AFTER the channel join above: the capacity check in the join
+  // route reads live sockets, so the socket must be registered before anyone
+  // can observe a half-state. A reconnect extends the existing open session
+  // instead of opening a new one, so total attendance stays continuous.
+  let heartbeat: NodeJS.Timeout | null = null;
+  try {
+    await openParticipantSession(roomId, participantId);
+    // Any session left open by a crash/restart for this room is closed now,
+    // so it cannot inflate attendance with time nobody was present.
+    await closeStaleParticipantSessions(roomId, SESSION_STALE_SEC);
+    heartbeat = setInterval(() => {
+      void touchParticipantSession(participantId).catch(() => {});
+    }, SESSION_HEARTBEAT_MS);
+    // Never hold the process open just for the heartbeat.
+    (heartbeat as { unref?: () => void }).unref?.();
+  } catch (e) {
+    // Attendance is important but not worth dropping a live call over.
+    console.warn('[presence] open session failed:', (e as Error)?.message ?? e);
+  }
 
   // Start the always-on passive games (Word Count market + bingo) —
   // idempotent, so late joiners / reconnects are safe.
