@@ -1,6 +1,7 @@
 import { v4 as uuid } from 'uuid';
 import { withSummary, type RecapBase, type RecapData } from './recapSummary.js';
 import { mergeTurnRows } from '../stt/turnText.js';
+import { attendancePercent, countsAsAttended } from '../attendance/rules.js';
 
 // ─── Types ──────────────────────────────────────────────────
 
@@ -432,6 +433,21 @@ function reconnectGraceSec(): number {
  * or opens a new one. Returns the session row.
  */
 export async function openParticipantSession(roomId: string, participantId: string) {
+  return openParticipantSessionAt(roomId, participantId, nowISO());
+}
+
+/**
+ * Open (or reopen) a session as if the connection had started at `joinedAt`.
+ *
+ * Exported for tests and proofs: attendance is measured against the meeting's
+ * wall-clock length, so exercising the 50% floor otherwise means waiting an
+ * hour. The production path uses now(), via `openParticipantSession` above.
+ */
+export async function openParticipantSessionAt(
+  roomId: string,
+  participantId: string,
+  joinedAt: string
+) {
   const open = [...store.participantSessions.values()].find(
     (s) => s.participant_id === participantId && s.left_at === null
   );
@@ -463,7 +479,7 @@ export async function openParticipantSession(roomId: string, participantId: stri
     id: uuid(),
     room_id: roomId,
     participant_id: participantId,
-    joined_at: nowISO(),
+    joined_at: joinedAt,
     last_seen_at: nowISO(),
     left_at: null,
   };
@@ -1004,6 +1020,8 @@ export async function getRecap(roomId: string): Promise<RecapData | null> {
       lastSeenAt: a.last_seen_at,
       stillPresent: a.still_present,
       share: durationSec > 0 ? Math.round((a.seconds / durationSec) * 1000) / 1000 : 0,
+      percent: attendancePercent(a.seconds, durationSec),
+      counts: countsAsAttended(a.seconds, durationSec),
     })),
   };
 

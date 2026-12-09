@@ -112,6 +112,12 @@ export interface RecapData {
    * Absent on recaps served by an older server build; treat as empty.
    */
   attendance?: AttendanceRow[];
+  /**
+   * How many people cleared the floor and how many fell short, plus the floor
+   * itself. The UI labels the register from this, so a change to the threshold
+   * on the server moves the wording too. Absent on older server builds.
+   */
+  attendanceSummary?: AttendanceSummary;
 }
 
 export interface AttendanceRow {
@@ -132,6 +138,15 @@ export interface AttendanceRow {
   awaySeconds: number;
   /** Seconds present as a percentage of the call, 0..100, rounded. */
   percent: number;
+  /** Whether this time clears the attendance floor (see attendanceSummary). */
+  counts: boolean;
+}
+
+/** Register totals plus the floor that produced them, read from the server. */
+export interface AttendanceSummary {
+  counted: number;
+  belowFloor: number;
+  minSharePercent: number;
 }
 
 export function getServerUrl(): string {

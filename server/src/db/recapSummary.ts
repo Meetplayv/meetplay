@@ -9,6 +9,8 @@
  * Pure function: no I/O, no imports from either backend.
  */
 
+import { ATTENDANCE_MIN_SHARE } from '../attendance/rules.js';
+
 export interface RoomRecording {
   id: string;
   /** Directly playable/downloadable URL when the bucket is public. */
@@ -85,6 +87,15 @@ export interface AttendanceRow {
   stillPresent: boolean;
   /** Share of the meeting's wall-clock duration, 0..1, rounded to 3dp. */
   share: number;
+  /** That share as a percentage, rounded — the number shown on the sheet. */
+  percent: number;
+  /**
+   * Whether this person's time clears the attendance floor. A student who
+   * joined for two minutes has a real duration and still does not count.
+   * Rows below the floor are returned but flagged, never silently dropped:
+   * hiding them would make a registrar wonder where a person went.
+   */
+  counts: boolean;
 }
 
 export interface LeaderboardEntry {
@@ -105,6 +116,16 @@ export interface KeyQuote {
 export interface RecapData extends RecapBase {
   leaderboard: LeaderboardEntry[];
   keyQuotes: KeyQuote[];
+  /**
+   * Summary of the register: how many people count, how many fell short, and
+   * the floor that decided it. The UI reads the floor from here rather than
+   * hardcoding 50%, so moving the threshold moves the label with it.
+   */
+  attendanceSummary?: {
+    counted: number;
+    belowFloor: number;
+    minSharePercent: number;
+  };
 }
 
 /**
@@ -161,5 +182,15 @@ export function withSummary(recap: RecapBase): RecapData {
   }
   keyQuotes.sort((a, b) => b.correctGuesses - a.correctGuesses);
 
-  return { ...recap, leaderboard, keyQuotes };
+  // ---- Attendance summary ----
+  // Built from the rows already computed by the backend, so the counts here
+  // can never disagree with what the sheet shows.
+  const attendanceRows = recap.attendance ?? [];
+  const attendanceSummary = {
+    counted: attendanceRows.filter((a) => a.counts).length,
+    belowFloor: attendanceRows.filter((a) => !a.counts).length,
+    minSharePercent: Math.round(ATTENDANCE_MIN_SHARE * 100),
+  };
+
+  return { ...recap, leaderboard, keyQuotes, attendanceSummary };
 }

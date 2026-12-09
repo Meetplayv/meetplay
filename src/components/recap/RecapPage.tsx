@@ -5,7 +5,7 @@ import type { RecapData } from '../../lib/api';
 import {
   FiClock, FiMessageSquare, FiAward, FiUsers, FiChevronLeft,
   FiLink, FiCheck, FiSearch, FiStar, FiMessageCircle, FiDownload,
-  FiVideo, FiHeadphones, FiUserCheck,
+  FiVideo, FiHeadphones, FiUserCheck, FiAlertCircle,
 } from 'react-icons/fi';
 
 interface Props {
@@ -98,31 +98,51 @@ export default function RecapPage({ roomId, onBack }: Props) {
    * natively in Word, Google Docs and GitHub, so it covers the "pdf or word or
    * md" ask with no server-side renderer. Client-side Blob, same as the
    * transcript export.
+   *
+   * Only people who cleared the floor are numbered, because this is the sheet
+   * an examiner marks against. Short attendees go in a separate section: they
+   * are still visible, they just do not count.
    */
   const downloadAttendance = () => {
-    const rows = attendance;
-    if (!rows.length || !recap) return;
+    if ((!countedAttendance.length && !belowFloor.length) || !recap) return;
     const esc = (v: string | null) => (v ? v.replace(/\|/g, '\\|') : '—');
-    const presentSec = rows.reduce((n, r) => n + r.seconds, 0);
+    const row = (r: (typeof attendance)[number], i: number) =>
+      `| ${i + 1} | ${esc(r.fullName)} | ${esc(r.matricNumber)} | ` +
+      `${formatDuration(r.seconds)} | ${r.percent}% |`;
+    const head = [
+      '| # | Full Name | Matric Number | Time Present | % of Meeting |',
+      '|--:|---|---|---|--:|',
+    ];
+
     const lines: string[] = [
       `# Attendance — ${recap.room.name ?? 'Untitled meeting'}`,
       '',
       `- **Date:** ${new Date(recap.room.createdAt).toLocaleString()}`,
       `- **Duration:** ${formatDuration(recap.room.duration)}`,
-      `- **Attendees:** ${rows.length}`,
-      `- **With matric number:** ${rows.filter((r) => r.matricNumber).length}`,
+      `- **Counted as present:** ${countedAttendance.length}`,
+      `- **Below the ${minShare}% floor:** ${belowFloor.length}`,
+      `- **With matric number:** ${countedAttendance.filter((r) => r.matricNumber).length}`,
       '',
-      '| # | Full Name | Matric Number | Time Present | % of Meeting |',
-      '|--:|---|---|---|--:|',
     ];
-    rows.forEach((r, i) => {
+
+    if (countedAttendance.length) {
+      lines.push(...head);
+      countedAttendance.forEach((r, i) => lines.push(row(r, i)));
+    } else {
+      lines.push('_Nobody was present for at least ' + minShare + '% of this meeting._');
+    }
+
+    if (belowFloor.length) {
       lines.push(
-        `| ${i + 1} | ${esc(r.fullName)} | ${esc(r.matricNumber)} | ` +
-          `${formatDuration(r.seconds)} | ${r.percent}% |`
+        '',
+        `## Not counted (under ${minShare}% of the meeting)`,
+        '',
+        ...head
       );
-    });
-    lines.push('', `_Total attendance time: ${formatDuration(presentSec)} across ${rows.length} attendee(s)._`);
-    if (rows.some((r) => !r.matricNumber)) {
+      belowFloor.forEach((r, i) => lines.push(row(r, i)));
+    }
+
+    if (countedAttendance.some((r) => !r.matricNumber)) {
       lines.push('', '_Rows without a matric number did not fill in the attendance details._');
     }
     const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
@@ -229,6 +249,14 @@ export default function RecapPage({ roomId, onBack }: Props) {
   const leaderboard = recap.leaderboard ?? [];
   const keyQuotes = recap.keyQuotes ?? [];
   const attendance = recap.attendance ?? [];
+  /**
+   * The register splits in two: people whose time cleared the floor are the
+   * attendance; the rest are listed separately so a registrar can see who
+   * attended briefly without those rows counting toward the total.
+   */
+  const countedAttendance = attendance.filter((a) => a.counts);
+  const belowFloor = attendance.filter((a) => !a.counts);
+  const minShare = recap.attendanceSummary?.minSharePercent ?? 50;
   const quizRound = recap.gameRounds.find((r) => r.gameType === 'recap_quiz');
   const gameRounds = recap.gameRounds.filter((r) => r.gameType !== 'recap_quiz');
   const quizQuestions = (quizRound?.roundData as any)?.questions;
@@ -403,9 +431,10 @@ export default function RecapPage({ roomId, onBack }: Props) {
               <h2 className="text-sm font-heading font-semibold text-foreground flex items-center gap-2">
                 <FiUserCheck className="w-4 h-4 text-primary" /> Attendance
                 <span className="text-[10px] font-normal text-muted">
-                  {attendance.length} present
-                  {attendance.some((a) => a.matricNumber)
-                    ? ` · ${attendance.filter((a) => a.matricNumber).length} with matric no.`
+                  {countedAttendance.length} counted
+                  {belowFloor.length > 0 ? ` · ${belowFloor.length} under ${minShare}%` : ''}
+                  {countedAttendance.some((a) => a.matricNumber)
+                    ? ` · ${countedAttendance.filter((a) => a.matricNumber).length} with matric no.`
                     : ''}
                 </span>
               </h2>
@@ -430,7 +459,7 @@ export default function RecapPage({ roomId, onBack }: Props) {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border">
-                    {attendance.map((a, i) => (
+                    {countedAttendance.map((a, i) => (
                       <tr key={a.participantId}>
                         <td className="px-3 py-2 text-xs text-muted">{i + 1}</td>
                         <td className="px-3 py-2">
@@ -461,9 +490,37 @@ export default function RecapPage({ roomId, onBack }: Props) {
                   </tbody>
                 </table>
               </div>
+              {belowFloor.length > 0 && (
+                <div className="border-t border-border">
+                  <div className="px-3 py-2 text-[10px] uppercase tracking-wide text-muted flex items-center gap-1.5">
+                    <FiAlertCircle className="w-3 h-3" /> Not counted — under {minShare}% of the meeting
+                  </div>
+                  <table className="w-full text-sm">
+                    <tbody className="divide-y divide-border">
+                      {belowFloor.map((a) => (
+                        <tr key={a.participantId} className="text-muted">
+                          <td className="px-3 py-2 text-xs">
+                            {a.fullName ?? a.name}
+                            {a.fullName && a.fullName !== a.name && (
+                              <span className="block text-[10px] opacity-70">as “{a.name}”</span>
+                            )}
+                          </td>
+                          <td className="px-3 py-2 text-xs whitespace-nowrap">
+                            {a.matricNumber ?? <span className="opacity-60">no matric</span>}
+                          </td>
+                          <td className="px-3 py-2 text-xs text-right whitespace-nowrap">
+                            {formatDuration(a.seconds)}
+                          </td>
+                          <td className="px-3 py-2 text-xs text-right w-16 text-amber-600">{a.percent}%</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
               <div className="px-3 py-2 border-t border-border text-[10px] text-muted">
                 Time is total presence across reconnects, measured from live connections — not from
-device identity.
+                device identity. Only {minShare}% of the meeting's length or more counts toward attendance.
                 {attendance.some((a) => !a.matricNumber) && ' Rows marked “not provided” skipped the attendance details.'}
               </div>
             </div>

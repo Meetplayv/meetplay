@@ -1,4 +1,5 @@
 import { withSummary, type RecapBase, type RecapData } from './recapSummary.js';
+import { attendancePercent, countsAsAttended } from '../attendance/rules.js';
 import { createPool } from './pool.js';
 import { mergeTurnRows } from '../stt/turnText.js';
 
@@ -979,6 +980,8 @@ export async function getRecap(roomId: string): Promise<RecapData | null> {
       lastSeenAt: toISO(a.last_seen_at) ?? '',
       stillPresent: a.still_present,
       share: durationSec > 0 ? Math.round((a.seconds / durationSec) * 1000) / 1000 : 0,
+      percent: attendancePercent(a.seconds, durationSec),
+      counts: countsAsAttended(a.seconds, durationSec),
     })),
   };
 
