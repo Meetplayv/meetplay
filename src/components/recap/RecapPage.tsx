@@ -112,13 +112,13 @@ export default function RecapPage({ roomId, onBack }: Props) {
       `- **Attendees:** ${rows.length}`,
       `- **With matric number:** ${rows.filter((r) => r.matricNumber).length}`,
       '',
-      '| # | Full Name | Matric Number | Display Name | Time Present | % of Meeting | Sessions | First Joined |',
-      '|--:|---|---|---|---|--:|--:|---|',
+      '| # | Full Name | Matric Number | Time Present | % of Meeting |',
+      '|--:|---|---|---|--:|',
     ];
     rows.forEach((r, i) => {
       lines.push(
-        `| ${i + 1} | ${esc(r.fullName)} | ${esc(r.matricNumber)} | ${esc(r.name)} | ` +
-          `${formatDuration(r.seconds)} | ${r.percent}% | ${r.sessions} | ${formatTime(r.firstJoinedAt)} |`
+        `| ${i + 1} | ${esc(r.fullName)} | ${esc(r.matricNumber)} | ` +
+          `${formatDuration(r.seconds)} | ${r.percent}% |`
       );
     });
     lines.push('', `_Total attendance time: ${formatDuration(presentSec)} across ${rows.length} attendee(s)._`);
@@ -427,7 +427,6 @@ export default function RecapPage({ roomId, onBack }: Props) {
                       <th className="text-left font-semibold px-3 py-2">Matric No.</th>
                       <th className="text-right font-semibold px-3 py-2 whitespace-nowrap">Time</th>
                       <th className="text-right font-semibold px-3 py-2 w-16">%</th>
-                      <th className="text-right font-semibold px-3 py-2 w-14">Visits</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border">
@@ -437,11 +436,6 @@ export default function RecapPage({ roomId, onBack }: Props) {
                         <td className="px-3 py-2">
                           <span className="text-foreground">
                             {a.fullName ?? a.name}
-                            {a.stillPresent && (
-                              <span className="ml-2 text-[10px] font-semibold bg-emerald-500/15 text-emerald-600 px-1.5 py-0.5 rounded">
-                                STILL IN
-                              </span>
-                            )}
                           </span>
                           {a.fullName && a.fullName !== a.name && (
                             <span className="block text-[10px] text-muted">as “{a.name}”</span>
@@ -461,9 +455,6 @@ export default function RecapPage({ roomId, onBack }: Props) {
                           <span className={a.percent >= 80 ? 'text-emerald-600 font-medium' : a.percent >= 40 ? 'text-foreground/80' : 'text-amber-600'}>
                             {a.percent}%
                           </span>
-                        </td>
-                        <td className="px-3 py-2 text-xs text-muted text-right" title={`${a.sessions} separate visit(s)`}>
-                          {a.sessions}
                         </td>
                       </tr>
                     ))}
