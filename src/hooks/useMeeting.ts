@@ -408,10 +408,23 @@ export function useMeeting(): [MeetingState, MeetingActions] {
 
     unsubs.push(
       ws.on('recording:stopped', (payload: { recording: boolean; downloadUrl: string | null; filename: string | null }) => {
+        // The state change only. The link arrives later as `recording:ready`,
+        // because waiting for the upload to finish before flipping this made
+        // the stop button look dead for up to a minute.
         setRecording(false);
         setRecordingStartedAt(null);
-        setRecordingResult({ downloadUrl: payload.downloadUrl, filename: payload.filename });
         setRecordingError(null);
+        // An empty payload here means "nothing was recording"; don't wipe a
+        // link that a previous stop already delivered.
+        if (payload.downloadUrl || payload.filename) {
+          setRecordingResult({ downloadUrl: payload.downloadUrl, filename: payload.filename });
+        }
+      })
+    );
+
+    unsubs.push(
+      ws.on('recording:ready', (payload: { downloadUrl: string | null; filename: string | null }) => {
+        setRecordingResult({ downloadUrl: payload.downloadUrl, filename: payload.filename });
       })
     );
 

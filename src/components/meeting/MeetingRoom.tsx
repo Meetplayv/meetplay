@@ -220,6 +220,17 @@ export default function MeetingRoom({ state, actions, onLeave }: Props) {
     setRecordingNoticeDismissed(false);
   }, [state.recordingResult, state.recordingError]);
 
+  // A stop flips the button instantly but the link arrives later. Showing
+  // "Recording saved" with nothing to click in that gap is worse than saying
+  // it is still finalizing — so track it and say which one we mean.
+  const [recordingPending, setRecordingPending] = useState(false);
+  const wasRecordingRef = useRef(state.recording);
+  useEffect(() => {
+    if (wasRecordingRef.current && !state.recording) setRecordingPending(true);
+    if (state.recordingResult || state.recordingError) setRecordingPending(false);
+    wasRecordingRef.current = state.recording;
+  }, [state.recording, state.recordingResult, state.recordingError]);
+
   // Mock STT lifecycle: starts when transcription is on + room connected,
   // wires utterances to the server, uses the local participant id as speaker.
   useStt({
@@ -434,6 +445,18 @@ export default function MeetingRoom({ state, actions, onLeave }: Props) {
       )}
 
       {/* Recording result / error notices */}
+      {recordingPending && !state.recordingResult && !state.recordingError && !recordingNoticeDismissed && (
+        <div
+          role="status"
+          className="flex items-center gap-3 px-4 py-2.5 bg-bg-elevated border-b border-border text-sm text-foreground"
+        >
+          <FiCircle className="w-4 h-4 text-muted flex-shrink-0 animate-pulse" />
+          <p className="flex-1 min-w-0">
+            <span className="font-semibold">Recording stopped</span>
+            <span className="text-muted"> — finalizing the file and preparing your link…</span>
+          </p>
+        </div>
+      )}
       {state.recordingResult && !recordingNoticeDismissed && (
         <div
           role="status"

@@ -40,8 +40,11 @@ import {
   recordingAvailability,
   recordingStartedAt,
   startRecording,
+  stopRecording,
   stopRecordingAndSave,
+  type RecordingResult,
 } from '../livekit/recording.js';
+import { saveRoomRecording } from '../db/queries.js';
 import { presignRecordingUrl } from '../storage/presign.js';
 import { omniClient } from '../intelligence/omniClient.js';
 
@@ -841,8 +844,24 @@ async function handleMessage(
     case 'recording:stop': {
       const isHost = await checkIsHost(roomId, senderId);
       if (!isHost) return;
-      const result = await stopRecordingAndSave(roomId);
-      if (!result) break;
+      // TWO PHASES, on purpose.
+      //
+      // Phase 1 is the state change: stop the egress and tell everyone RIGHT
+      // NOW. Phase 2 is the artifact: the upload has to finish, the bucket has
+      // to be listed, and the link has to be signed - which took up to a
+      // minute for a 1080p composite. Doing that inside one await made the
+      // stop button look broken: it stayed lit until the whole upload was
+      // done. The host clicked again (nothing happened) and again.
+      const result = await stopRecording(roomId);
+      if (!result) {
+        // Nothing was recording. Say so instead of leaving the button lit.
+        channelManager.sendTo(roomId, senderId, {
+          type: 'recording:stopped',
+          payload: { recording: false, downloadUrl: null, filename: null },
+        });
+        break;
+      }
+
       // Broadcast the state change (no URL) to the room, then hand the host
       // the actual link — participants may watch it live but only the host
       // owns the artifact.
@@ -850,19 +869,52 @@ async function handleMessage(
         type: 'recording:stopped',
         payload: { recording: false, downloadUrl: null, filename: null },
       });
-      channelManager.sendTo(roomId, senderId, {
-        type: 'recording:stopped',
-        payload: {
-          recording: false,
-          downloadUrl: (await presignRecordingUrl(result.filename)) ?? result.downloadUrl,
-          filename: result.filename,
-        },
-      });
+
+      // Persist and sign in the background. A failure here must not strand the
+      // room, so it is logged and the recap simply lacks that row.
+      void finalizeRecording(roomId, senderId, result);
       break;
     }
 
     default:
       break;
+  }
+}
+
+/**
+ * Phase 2 of a stop: persist the row and sign a playable link.
+ *
+ * Runs AFTER the room has already been told the recording ended, so the host's
+ * button flips instantly. The upload finishing is not the host's problem; the
+ * link arriving a few seconds later is. Failure is logged, never thrown into
+ * the socket loop.
+ */
+async function finalizeRecording(
+  roomId: string,
+  senderId: string,
+  result: RecordingResult,
+): Promise<void> {
+  try {
+    await saveRoomRecording({
+      roomId,
+      downloadUrl: result.downloadUrl,
+      filepath: result.filename,
+      audioOnly: result.audioOnly,
+      durationSec: result.durationSec,
+    });
+  } catch (e) {
+    console.error(`[lk] failed to persist recording for ${roomId}:`, (e as Error)?.message ?? e);
+  }
+
+  // Only the host gets the artifact link.
+  try {
+    const signed = (await presignRecordingUrl(result.filename)) ?? result.downloadUrl;
+    channelManager.sendTo(roomId, senderId, {
+      type: 'recording:ready',
+      payload: { downloadUrl: signed, filename: result.filename },
+    });
+  } catch (e) {
+    console.error(`[lk] failed to sign recording for ${roomId}:`, (e as Error)?.message ?? e);
   }
 }
 
