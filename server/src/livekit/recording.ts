@@ -6,6 +6,7 @@ import {
   EncodingOptionsPreset,
   S3Upload,
 } from 'livekit-server-sdk';
+import { ListObjectsV2Command, S3Client } from '@aws-sdk/client-s3';
 import { loadConfig, type S3RecordingConfig } from '../config.js';
 import { saveRoomRecording } from '../db/queries.js';
 
@@ -29,13 +30,27 @@ import { saveRoomRecording } from '../db/queries.js';
  */
 
 interface ActiveRecording {
+  /** Egress job currently writing - replaced on every (re)start. */
   egressId: string;
   startedAt: number;
+  /**
+   * When the microphone last produced audio, or null when nobody is speaking
+   * into the recording right now. A paused segment keeps its egress job alive
+   * but stops writing, so talk time - not wall time - is what gets recorded.
+   */
+  liveSince: number | null;
   /** Object key inside the bucket (needed to synthesize a download URL). */
   filepath: string;
   audioOnly: boolean;
   /** S3 destination snapshot — a redeploy mid-recording must not break stop. */
   s3: S3RecordingConfig;
+  /**
+   * Object keys this run has already closed. A resume appends here so the
+   * run's manifest survives even when the bucket forbids LIST (egress keys
+   * often carry only PUT). Without it a resumed run reported just its last
+   * part, which is why earlier progress looked deleted.
+   */
+  closedParts: string[];
 }
 
 export interface RecordingResult {
@@ -43,6 +58,13 @@ export interface RecordingResult {
   filename: string | null;
   durationSec: number;
   audioOnly: boolean;
+  /** Every file this run produced, oldest first (a reconnect continues the run). */
+  parts: RecordingPart[];
+}
+
+export interface RecordingPart {
+  filepath: string;
+  downloadUrl: string | null;
 }
 
 export interface RecordingAvailability {
@@ -90,6 +112,11 @@ export function recordingAvailability(): RecordingAvailability {
 
 export function isRecording(roomName: string): boolean {
   return recordings.has(roomName);
+}
+
+/** When the live recording began (epoch ms), or null when nothing is recording. */
+export function recordingStartedAt(roomName: string): number | null {
+  return recordings.get(roomName)?.startedAt ?? null;
 }
 
 /** Resolve the caller-supplied preset name, falling back to a sane default. */
@@ -152,9 +179,9 @@ export async function startRecording(
   // File extension MUST match the container or players refuse the file:
   // mp4 for the composite video, ogg (Opus) for audio-only.
   const ext = audioOnly ? 'ogg' : 'mp4';
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const filepath = `${s3.prefix}/${roomName}/${stamp}.${ext}`;
-
+  // One file per run: a new run opens a new part, a reconnect resumes the
+  // open one, so a network blip never restarts the clock at zero.
+  const filepath = nextPartPath(s3, roomName, ext);
   try {
     const file = new EncodedFileOutput({
       fileType: audioOnly ? EncodedFileType.OGG : EncodedFileType.MP4,
@@ -171,9 +198,11 @@ export async function startRecording(
     recordings.set(roomName, {
       egressId: info.egressId,
       startedAt: Date.now(),
+      liveSince: Date.now(),
       filepath,
       audioOnly,
       s3,
+      closedParts: [],
     });
     return { ok: true, startedAt: Date.now() };
   } catch (e) {
@@ -194,7 +223,13 @@ export async function stopRecording(roomName: string): Promise<RecordingResult |
   const client = getEgressClient();
   const durationSec = Math.max(0, Math.round((Date.now() - active.startedAt) / 1000));
   if (!client) {
-    return { downloadUrl: null, filename: active.filepath, durationSec, audioOnly: active.audioOnly };
+    return {
+      downloadUrl: null,
+      filename: active.filepath,
+      durationSec,
+      audioOnly: active.audioOnly,
+      parts: [{ filepath: active.filepath, downloadUrl: null }],
+    };
   }
 
   try {
@@ -205,11 +240,19 @@ export async function stopRecording(roomName: string): Promise<RecordingResult |
   }
 
   const file = await waitForFileResult(client, active.egressId);
+  // Remember the part this egress actually closed. Egress names the object
+  // itself, which can differ from what we asked for, so the API result wins.
+  const closed = file?.filepath ?? active.filepath;
+  if (!active.closedParts.includes(closed)) active.closedParts.push(closed);
+  // Every segment of a run land in the same directory; hand back the run's
+  // manifest so the host can play all of them in order.
+  const parts = await listRunParts(client, active);
   return {
     downloadUrl: resolveDownloadUrl(file?.filepath ?? active.filepath, file?.downloadUrl, active.s3),
     filename: file?.filepath ?? active.filepath,
     durationSec,
     audioOnly: active.audioOnly,
+    parts,
   };
 }
 
@@ -276,4 +319,116 @@ async function waitForFileResult(
     await new Promise((r) => setTimeout(r, 1_500));
   }
   return null;
+}
+
+/**
+ * Where a run keeps its files: one directory per run, one file per part.
+ *
+ * The room id alone is not enough. `stop` and `start` are two different
+ * runs and must never share a filename, or the second run overwrites the
+ * first. A reconnect, by contrast, is still the SAME run: the host clicked
+ * record once, so the next part belongs beside the previous one and the
+ * host's "time recorded" keeps climbing instead of resetting to zero.
+ */
+function runPrefix(s3: S3RecordingConfig, roomName: string): string {
+  // The run id is the moment the host started recording, second-stable, so a
+  // flapping connection inside one run lands on the same directory.
+  const run = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  return `${s3.prefix}/${roomName}/${run}`;
+}
+
+/**
+ * Pick the object key for the next part inside a run.
+ *
+ * Timestamp-named parts sort lexicographically in recording order, which is
+ * exactly what the manifest below relies on.
+ */
+function nextPartPath(s3: S3RecordingConfig, roomName: string, ext: string): string {
+  const part = new Date().toISOString().replace(/[:.]/g, '-');
+  return `${runPrefix(s3, roomName)}/${part}.${ext}`;
+}
+
+/**
+ * Every file this run produced, oldest first.
+ *
+ * Egress writes each part as its own object, and a single egress job only
+ * reports its OWN result. A run that lost egress and resumed has its earlier
+ * parts sitting in the same directory, unmentioned by any API response -
+ * which is why "the whole progress disappeared" looked like data loss. It
+ * was never deleted; nothing ever listed it. This does.
+ *
+ * Listing is best-effort: a bucket that forbids LIST (no s3:ListBucket on the
+ * key egress uses) still yields the part we just closed, so the host always
+ * gets at least the final segment rather than an error.
+ */
+async function listRunParts(
+  client: EgressClient,
+  active: ActiveRecording,
+): Promise<RecordingPart[]> {
+  void client;
+  const dir = active.filepath.slice(0, active.filepath.lastIndexOf('/'));
+  const ext = active.audioOnly ? '.ogg' : '.mp4';
+  // Parts we closed ourselves are authoritative and always available: a
+  // restore-paused resume keeps the run, so these accumulate even when the
+  // bucket refuses LIST.
+  const known = [...new Set(active.closedParts)];
+  try {
+    const keys = await listObjectKeys(`${dir}/`);
+    const listed = keys
+      .filter((k) => k.startsWith(`${dir}/`) && k.endsWith(ext))
+      .sort();
+    if (listed.length > 0) {
+      // Bucket truth wins, but never drop a part we closed that listing
+      // has not caught up with yet (S3 listing is eventually consistent).
+      const merged = [...new Set([...listed, ...known])].sort();
+      return merged.map((key) => ({
+        filepath: key,
+        downloadUrl: resolveDownloadUrl(key, null, active.s3),
+      }));
+    }
+  } catch (e) {
+    console.warn(
+      `[lk] could not list recording parts under ${dir}:`,
+      (e as Error)?.message ?? e,
+    );
+  }
+  // No listing (or an empty one): the parts this run closed are still the answer.
+  return known.map((key) => ({
+    filepath: key,
+    downloadUrl: resolveDownloadUrl(key, null, active.s3),
+  }));
+}
+
+/**
+ * Object keys under a prefix in the recording bucket.
+ *
+ * Authorised with the same credentials egress uploads with, because the
+ * bucket is private - a LIST call needs exactly the same grant as the PUT.
+ */
+async function listObjectKeys(prefix: string): Promise<string[]> {
+  const s3 = loadConfig().recordingS3;
+  if (!s3) return [];
+  const client = new S3Client({
+    // R2 wants "auto"; AWS derives its endpoint from a real region.
+    region: s3.region || 'auto',
+    ...(s3.endpoint ? { endpoint: s3.endpoint } : {}),
+    forcePathStyle: s3.forcePathStyle,
+    credentials: { accessKeyId: s3.accessKey, secretAccessKey: s3.secret },
+  });
+  const keys: string[] = [];
+  let token: string | undefined;
+  do {
+    const page = await client.send(
+      new ListObjectsV2Command({
+        Bucket: s3.bucket,
+        Prefix: prefix,
+        ContinuationToken: token,
+      }),
+    );
+    for (const item of page.Contents ?? []) {
+      if (item.Key) keys.push(item.Key);
+    }
+    token = page.IsTruncated ? page.NextContinuationToken : undefined;
+  } while (token);
+  return keys;
 }

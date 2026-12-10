@@ -35,7 +35,13 @@ import {
   setParticipantMediaMuted,
   removeParticipantFromLiveKit,
 } from '../livekit/moderation.js';
-import { isRecording, recordingAvailability, startRecording, stopRecordingAndSave } from '../livekit/recording.js';
+import {
+  isRecording,
+  recordingAvailability,
+  recordingStartedAt,
+  startRecording,
+  stopRecordingAndSave,
+} from '../livekit/recording.js';
 import { presignRecordingUrl } from '../storage/presign.js';
 import { omniClient } from '../intelligence/omniClient.js';
 
@@ -175,6 +181,7 @@ async function sendRoomState(roomId: string, ws: WebSocket, participantId?: stri
         // Lets the host UI disable the record button with a reason instead of
         // letting the click fail with a server error.
         recordingAvailable: recording.available,
+        recordingStartedAt: recordingStartedAt(roomId),
         recordingReason: recording.available ? null : recording.reason ?? null,
         activeRound,
         leaderboard,
@@ -805,6 +812,22 @@ async function handleMessage(
           type: 'recording:error',
           payload: { message: started.error },
         });
+        // Re-sync instead of dead-ending. "Already in progress" used to leave
+        // the UI stuck with no indication of which way reality went: the host
+        // clicked record, saw nothing, and only "end call" could stop the
+        // egress. Telling them the truth (it IS recording, here's since when)
+        // makes the next click a stop.
+        if (isRecording(roomId)) {
+          channelManager.broadcast(roomId, {
+            type: 'recording:started',
+            payload: { recording: true, startedAt: recordingStartedAt(roomId) ?? Date.now() },
+          });
+        } else {
+          channelManager.broadcast(roomId, {
+            type: 'recording:stopped',
+            payload: { recording: false, downloadUrl: null, filename: null },
+          });
+        }
         break;
       }
       // Everyone sees the REC indicator, so nobody is recorded unknowingly.

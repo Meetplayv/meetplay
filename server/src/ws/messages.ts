@@ -202,6 +202,12 @@ export interface RoomStateSnapshot {
    * visible without reading server logs.
    */
   recordingReason?: string | null;
+  /**
+   * When the live recording began (epoch ms), null when nothing is recording.
+   * Sent on every snapshot so a reconnecting host sees the REC clock resume
+   * instead of a fresh zero.
+   */
+  recordingStartedAt?: number | null;
   activeRound: {
     roundId: string;
     gameType: string;

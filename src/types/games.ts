@@ -55,6 +55,12 @@ export interface RoomStateSnapshot {
   recordingAvailable?: boolean;
   /** Why recording is unavailable, verbatim from the server (null when available). */
   recordingReason?: string | null;
+  /**
+   * Epoch ms the CURRENT recording run began, or null when not recording.
+   * Server-authoritative so a client that reconnects (or joins mid-call)
+   * shows the real elapsed time instead of restarting at 0:00.
+   */
+  recordingStartedAt?: number | null;
   activeRound: {
     roundId: string;
     gameType: string;

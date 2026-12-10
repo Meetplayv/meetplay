@@ -61,6 +61,8 @@ export interface MeetingState {
   }>;
   gameQuiet: boolean;
   recording: boolean;
+  /** Epoch ms the server says the live recording began (null when idle). */
+  recordingStartedAt: number | null;
   /** Server can start a recording (LiveKit + an S3 destination configured). */
   recordingAvailable: boolean;
   /** Why recording is unavailable, verbatim from the server (null when it is available). */
@@ -88,6 +90,8 @@ export interface MeetingActions {
   endMeeting: () => void;
   startRecording: () => void;
   stopRecording: () => void;
+  /** The record button: starts when idle, stops when live. */
+  toggleRecording: () => void;
   muteParticipant: (targetId: string, muted?: boolean) => void;
   setParticipantCamera: (targetId: string, cameraOff: boolean) => void;
   removeParticipant: (targetId: string) => void;
@@ -174,6 +178,9 @@ export function useMeeting(): [MeetingState, MeetingActions] {
   // Games keep syncing state but suppress attention-drawing notifications.
   const [gameQuiet, setGameQuiet] = useState(false);
   const [recording, setRecording] = useState(false);
+  // Epoch ms the server says the live recording began, or null when idle.
+  // Drives the elapsed clock so a reconnect resumes instead of restarting.
+  const [recordingStartedAt, setRecordingStartedAt] = useState<number | null>(null);
   // Optimistic default: older servers omit `recordingAvailable`, so assume
   // available and let the server's recording:error carry the real reason.
   const [recordingAvailable, setRecordingAvailable] = useState(true);
@@ -237,6 +244,11 @@ export function useMeeting(): [MeetingState, MeetingActions] {
       }
       if (payload.recordingReason !== undefined) {
         setRecordingReason(payload.recordingReason ?? null);
+      }
+      // A reconnect lands here instead of in a recording:started delta, so the
+      // REC clock has to resume from the server, not from zero.
+      if (payload.recordingStartedAt !== undefined) {
+        setRecordingStartedAt(payload.recordingStartedAt ?? null);
       }
         if (payload.roomState) {
           setRoom((prev) => prev ? { ...prev, state: payload.roomState } : prev);
@@ -386,8 +398,9 @@ export function useMeeting(): [MeetingState, MeetingActions] {
     );
 
     unsubs.push(
-      ws.on('recording:started', () => {
+      ws.on('recording:started', (payload: { recording: boolean; startedAt: number }) => {
         setRecording(true);
+        setRecordingStartedAt(payload?.startedAt ?? Date.now());
         setRecordingResult(null);
         setRecordingError(null);
       })
@@ -396,6 +409,7 @@ export function useMeeting(): [MeetingState, MeetingActions] {
     unsubs.push(
       ws.on('recording:stopped', (payload: { recording: boolean; downloadUrl: string | null; filename: string | null }) => {
         setRecording(false);
+        setRecordingStartedAt(null);
         setRecordingResult({ downloadUrl: payload.downloadUrl, filename: payload.filename });
         setRecordingError(null);
       })
@@ -403,6 +417,8 @@ export function useMeeting(): [MeetingState, MeetingActions] {
 
     unsubs.push(
       ws.on('recording:error', (payload: { message: string }) => {
+        // Do NOT clear the clock here: a failed START is not a failed
+        // recording, and a stale error must not stop the REC timer.
         setRecording(false);
         setRecordingError(payload.message);
       })
@@ -1067,6 +1083,21 @@ export function useMeeting(): [MeetingState, MeetingActions] {
     ws.send('recording:start', {});
   }, [ws]);
 
+  /**
+   * The host's record toggle. One entry point for both directions so a second
+   * click can never do nothing: the server treats a repeat start as a
+   * re-sync, and stop always names the recording explicitly.
+   */
+  const toggleRecording = useCallback(() => {
+    if (recording) {
+      ws.send('recording:stop', {});
+    } else {
+      setRecordingError(null);
+      setRecordingResult(null);
+      ws.send('recording:start', {});
+    }
+  }, [ws, recording]);
+
   const stopRecording = useCallback(() => {
     ws.send('recording:stop', {});
   }, [ws]);
@@ -1097,6 +1128,7 @@ export function useMeeting(): [MeetingState, MeetingActions] {
     setMessages([]);
     setCaptions([]);
     setRecording(false);
+    setRecordingStartedAt(null);
     setRecordingResult(null);
     setRecordingError(null);
     api.clearRoomToken();
@@ -1350,6 +1382,7 @@ export function useMeeting(): [MeetingState, MeetingActions] {
     captions,
     gameQuiet,
     recording,
+    recordingStartedAt,
     recordingAvailable,
     recordingReason,
     recordingResult,
@@ -1370,6 +1403,7 @@ export function useMeeting(): [MeetingState, MeetingActions] {
       endMeeting,
       startRecording,
       stopRecording,
+      toggleRecording,
       muteParticipant,
       setParticipantCamera,
       removeParticipant,
@@ -1396,6 +1430,7 @@ export function useMeeting(): [MeetingState, MeetingActions] {
       endMeeting,
       startRecording,
       stopRecording,
+      toggleRecording,
       muteParticipant,
       setParticipantCamera,
       removeParticipant,

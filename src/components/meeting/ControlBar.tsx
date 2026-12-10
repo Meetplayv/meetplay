@@ -1,4 +1,4 @@
-import { useState, useContext } from 'react';
+import { useState, useEffect, useContext } from 'react';
 import {
   FiMic, FiMicOff, FiVideo, FiVideoOff,
   FiMonitor, FiMessageSquare, FiUsers,
@@ -24,6 +24,8 @@ interface Props {
   recordingAvailable?: boolean;
   /** Why recording is unavailable — shown to the host instead of a generic message. */
   recordingReason?: string | null;
+  /** Epoch ms the live recording began - drives the on-button elapsed clock. */
+  recordingStartedAt?: number | null;
   /** Authoritative mic state from MeetingRoom — works even when LiveKit is
    *  disconnected (text mode) or the mic track hasn't been published yet.
    *  Previously the icon derived from micPub?.isMuted, which is `undefined`
@@ -46,12 +48,44 @@ interface Props {
   showParticipants: boolean;
 }
 
+/**
+ * Ticking mm:ss clock anchored to a SERVER timestamp.
+ *
+ * Server-anchored on purpose: a network blip makes the client re-join, and a
+ * local counter would restart from 0:00 while the recording kept going,
+ * showing the host a lie about how much tape exists.
+ */
+function RecElapsed({ startedAt }: { startedAt: number | null }) {
+  const [, forceTick] = useState(0);
+
+  useEffect(() => {
+    if (!startedAt) return;
+    // 1s granularity is all the display needs; re-render on each tick.
+    const id = setInterval(() => forceTick((n) => n + 1), 1000);
+    return () => clearInterval(id);
+  }, [startedAt]);
+
+  if (!startedAt) return null;
+
+  // A clock skew between server and browser can make this briefly negative;
+  // clamp so it never renders "-0:03".
+  const totalSec = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const label = h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
+
+  return <span className="ml-1 text-xs tabular-nums">{label}</span>;
+}
+
 export default function ControlBar({
   isHost,
   transcriptionEnabled,
   recording,
   recordingAvailable = true,
   recordingReason = null,
+  recordingStartedAt = null,
   micMuted,
   onToggleRecording,
   onToggleMic,
@@ -168,6 +202,10 @@ export default function ControlBar({
         >
           {/* Filled dot while live, ring otherwise */}
           <FiCircle className={`w-4 h-4 ${recording ? 'fill-current animate-pulse' : ''}`} />
+          {/* Elapsed clock, server-timestamped so it survives a reconnect.
+              Without a start time we show nothing rather than 0:00, which
+              would read as "recording just started". */}
+          {recording && <RecElapsed startedAt={recordingStartedAt} />}
         </button>
       )}
 
