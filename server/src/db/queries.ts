@@ -49,6 +49,7 @@ export const promoteToHost = impl.promoteToHost;
 export const getFirstParticipant = impl.getFirstParticipant;
 export const updateParticipantMuted = impl.updateParticipantMuted;
 export const updateParticipantCamera = impl.updateParticipantCamera;
+export const updateParticipantMicAllowed = impl.updateParticipantMicAllowed;
 
 // ─── Chat ───────────────────────────────────────────────────
 

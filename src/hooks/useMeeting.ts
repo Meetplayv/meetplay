@@ -11,7 +11,7 @@ import { useWebSocket } from './useWebSocket';
 
 export interface MeetingState {
   room: Room | null;
-  participants: Array<{ id: string; name: string; isHost: boolean; isMuted: boolean; isCameraOff: boolean; handRaised: boolean }>;
+  participants: Array<{ id: string; name: string; isHost: boolean; isMuted: boolean; isCameraOff: boolean; handRaised: boolean; micAllowed: boolean; livekitIdentity: string | null }>;
   isHost: boolean;
   participantId: string | null;
   participantName: string | null;
@@ -94,6 +94,7 @@ export interface MeetingActions {
   toggleRecording: () => void;
   muteParticipant: (targetId: string, muted?: boolean) => void;
   setParticipantCamera: (targetId: string, cameraOff: boolean) => void;
+  setParticipantMicAllowed: (targetId: string, allowed: boolean) => void;
   removeParticipant: (targetId: string) => void;
   lockRoom: () => void;
   leave: () => void;
@@ -206,7 +207,15 @@ export function useMeeting(): [MeetingState, MeetingActions] {
 
     unsubs.push(
       ws.on('room:state', (payload: RoomStateSnapshot) => {
-        setParticipants(payload.participants);
+        // Normalise once: an older server omits micAllowed/livekitIdentity, and
+        // an `undefined` micAllowed would read as falsy everywhere downstream.
+        setParticipants(
+          payload.participants.map((p) => ({
+            ...p,
+            micAllowed: p.micAllowed ?? false,
+            livekitIdentity: p.livekitIdentity ?? null,
+          }))
+        );
         // Seed the raised-hand authority from the server's own flags. This is
         // the direction that was missing: the snapshot carries handRaised per
         // participant, but nothing read it, so a re-seed could not restore a
@@ -260,7 +269,7 @@ export function useMeeting(): [MeetingState, MeetingActions] {
       ws.on('participant:joined', (payload: { id: string; name: string }) => {
         setParticipants((prev) => {
           if (prev.some((p) => p.id === payload.id)) return prev;
-          return [...prev, { id: payload.id, name: payload.name, isHost: false, isMuted: false, isCameraOff: false, handRaised: false }];
+          return [...prev, { id: payload.id, name: payload.name, isHost: false, isMuted: false, isCameraOff: false, handRaised: false, micAllowed: false, livekitIdentity: null }];
         });
       })
     );
@@ -275,6 +284,14 @@ export function useMeeting(): [MeetingState, MeetingActions] {
       ws.on('participant:muted', (payload: { targetId: string; isMuted: boolean }) => {
         setParticipants((prev) =>
           prev.map((p) => (p.id === payload.targetId ? { ...p, isMuted: payload.isMuted } : p))
+        );
+      })
+    );
+
+    unsubs.push(
+      ws.on('participant:mic_allowed', (payload: { targetId: string; allowed: boolean }) => {
+        setParticipants((prev) =>
+          prev.map((p) => (p.id === payload.targetId ? { ...p, micAllowed: payload.allowed, isMuted: payload.allowed ? p.isMuted : true } : p))
         );
       })
     );
@@ -787,7 +804,7 @@ export function useMeeting(): [MeetingState, MeetingActions] {
     setParticipantName(result.participant.name || 'Host');
     setIsHost(true);
     setLivekitUrl(result.livekitUrl);
-    setParticipants([{ id: result.participant.id, name: result.participant.name || 'Host', isHost: true, isMuted: false, isCameraOff: false, handRaised: false }]);
+    setParticipants([{ id: result.participant.id, name: result.participant.name || 'Host', isHost: true, isMuted: false, isCameraOff: false, handRaised: false, micAllowed: false, livekitIdentity: null }]);
 
     // Connect WebSocket
     ws.connect(result.room.id, result.participant.id, result.token);
@@ -862,7 +879,7 @@ export function useMeeting(): [MeetingState, MeetingActions] {
     setParticipantName(result.participant.name);
     setIsHost(false);
     setLivekitUrl(result.livekitUrl);
-    setParticipants([{ id: result.participant.id, name: result.participant.name, isHost: false, isMuted: false, isCameraOff: false, handRaised: false }]);
+    setParticipants([{ id: result.participant.id, name: result.participant.name, isHost: false, isMuted: false, isCameraOff: false, handRaised: false, micAllowed: false, livekitIdentity: null }]);
 
     // Connect WebSocket
     ws.connect(result.room.id, result.participant.id, result.token);
@@ -945,7 +962,7 @@ export function useMeeting(): [MeetingState, MeetingActions] {
       setParticipantName(result.participant.name);
       setIsHost(snap.isHost); // restore host status (WS room:state also syncs it)
       setLivekitUrl(result.livekitUrl);
-      setParticipants([{ id: result.participant.id, name: result.participant.name, isHost: snap.isHost, isMuted: false, isCameraOff: false, handRaised: false }]);
+      setParticipants([{ id: result.participant.id, name: result.participant.name, isHost: snap.isHost, isMuted: false, isCameraOff: false, handRaised: false, micAllowed: false, livekitIdentity: null }]);
 
       ws.connect(result.room.id, result.participant.id, result.token);
 
@@ -1117,6 +1134,11 @@ export function useMeeting(): [MeetingState, MeetingActions] {
 
   const setParticipantCamera = useCallback((targetId: string, cameraOff: boolean) => {
     ws.send('participant:camera', { targetId, cameraOff });
+  }, [ws]);
+
+  /** Host grants or revokes a microphone (lecture mode, rooms above the gate). */
+  const setParticipantMicAllowed = useCallback((targetId: string, allowed: boolean) => {
+    ws.send('participant:mic_allow', { targetId, allowed });
   }, [ws]);
 
   const removeParticipant = useCallback((targetId: string) => {
@@ -1419,6 +1441,7 @@ export function useMeeting(): [MeetingState, MeetingActions] {
       toggleRecording,
       muteParticipant,
       setParticipantCamera,
+      setParticipantMicAllowed,
       removeParticipant,
       lockRoom,
       leave,
@@ -1446,6 +1469,7 @@ export function useMeeting(): [MeetingState, MeetingActions] {
       toggleRecording,
       muteParticipant,
       setParticipantCamera,
+      setParticipantMicAllowed,
       removeParticipant,
       lockRoom,
       leave,

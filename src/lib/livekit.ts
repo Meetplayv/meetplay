@@ -226,19 +226,31 @@ export const AUDIO_SUBSCRIPTION_GATE = 15;
  * local participant's own publications.
  *
  * Small room  → subscribe to every microphone (normal meeting).
- * Large room  → subscribe only to unmuted mics; a muted tile is silent anyway,
- *               so decoding it buys nothing and costs a decoder per person.
- *               Unmuting is therefore enough to be heard — no extra step.
+ * Large room  → subscribe only to mics that are MUTED as well as unmuted, so
+ *               the host's "allow mic" is what decides whether a voice is
+ *               heard. Subscribing to every unmuted track in a 50-person room
+ *               both melts the mixer and made a granted mic pointless: the
+ *               host could unmute someone and they would still be buried.
+ *
+ * `allowedMic` is the set of LiveKit identities the host has granted a mic to
+ * in this room. Absent (undefined) means "no grant system in play" — then the
+ * old rule applies, so a quiet room is not broken by a missing prop.
  *
  * Returns true when the room is above the gate, so callers can report it.
  */
-export function applyAudioSubscriptionPolicy(room: Room): boolean {
+export function applyAudioSubscriptionPolicy(
+  room: Room,
+  allowedMic?: ReadonlySet<string>,
+): boolean {
   const remote = [...room.remoteParticipants.values()];
   const large = remote.length + 1 > AUDIO_SUBSCRIPTION_GATE;
 
   for (const participant of remote) {
+    // In a large room a mic is heard only when it is unmuted AND the host has
+    // granted it. Below the gate every mic stays subscribed (normal meeting).
+    const granted = allowedMic ? allowedMic.has(participant.identity) : true;
     for (const pub of participant.audioTrackPublications.values()) {
-      const shouldSubscribe = large ? !pub.isMuted : true;
+      const shouldSubscribe = large ? !pub.isMuted && granted : true;
       if (pub.isSubscribed !== shouldSubscribe) {
         pub.setSubscribed(shouldSubscribe);
       }

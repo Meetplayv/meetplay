@@ -41,6 +41,10 @@ export interface RoomStateSnapshot {
     isCameraOff: boolean;
     /** Hand raised right now (server-tracked, so a resync cannot drop it). */
     handRaised: boolean;
+    /** Host granted this person a microphone (lecture mode). */
+    micAllowed?: boolean;
+    /** LiveKit identity — what the client-side audio policy keys on. */
+    livekitIdentity?: string;
   }>;
   transcriptionEnabled: boolean;
   /** Host-selected tile shape. Absent from older servers -> treated as 16:9. */

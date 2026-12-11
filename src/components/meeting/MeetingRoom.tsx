@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect, useRef, useContext } from 'react';
+import { useState, useCallback, useEffect, useMemo, useRef, useContext } from 'react';
 import type { MeetingState, MeetingActions } from '../../hooks/useMeeting';
 import { useStt } from '../../hooks/useStt';
 import { FiAlertTriangle, FiCircle, FiLink, FiMicOff, FiUsers, FiMoreHorizontal } from 'react-icons/fi';
@@ -16,20 +16,32 @@ import GamesPanel from '../games/GamesPanel';
 import { RoomContext, RoomAudioRenderer } from '@livekit/components-react';
 import { RoomEvent, type Participant as LKParticipant } from 'livekit-client';
 import type { GameRound } from '../../types/games';
-import { applyAudioSubscriptionPolicy } from '../../lib/livekit';
+import { applyAudioSubscriptionPolicy, AUDIO_SUBSCRIPTION_GATE } from '../../lib/livekit';
 import type { Room as LKRoom } from 'livekit-client';
 
 /**
- * Keeps remote-audio subscriptions in step with room size.
+ * Keeps remote-audio subscriptions in step with room size and with the host's
+ * mic grants.
  *
  * Renders nothing; it only exists so the policy can re-run on the events that
- * change the answer (someone joins, leaves, mutes or unmutes). Above
- * AUDIO_SUBSCRIPTION_GATE the client decodes only mics that are unmuted, which
- * is what stops a 50-person lecture from melting every browser's audio mixer.
+ * change the answer (someone joins, leaves, mutes or unmutes) and whenever the
+ * grant list changes. Above AUDIO_SUBSCRIPTION_GATE the client decodes only
+ * mics that are unmuted AND granted, which is what stops a 50-person lecture
+ * from melting every browser's audio mixer.
+ *
+ * `allowedMic` is the set of granted LiveKit identities. It cannot be read
+ * from the participant objects because grants are server state; it arrives via
+ * `room:state` / `participant:mic_allowed` and is passed in from MeetingRoom.
  */
-function AudioSubscriptionGate({ room }: { room: LKRoom }) {
+function AudioSubscriptionGate({
+  room,
+  allowedMic,
+}: {
+  room: LKRoom;
+  allowedMic: ReadonlySet<string>;
+}) {
   useEffect(() => {
-    const sync = () => applyAudioSubscriptionPolicy(room);
+    const sync = () => applyAudioSubscriptionPolicy(room, allowedMic);
 
     sync();
     room.on(RoomEvent.ParticipantConnected, sync);
@@ -45,7 +57,7 @@ function AudioSubscriptionGate({ room }: { room: LKRoom }) {
       room.off(RoomEvent.TrackMuted, sync);
       room.off(RoomEvent.TrackUnmuted, sync);
     };
-  }, [room]);
+  }, [room, allowedMic]);
 
   return null;
 }
@@ -65,6 +77,29 @@ export default function MeetingRoom({ state, actions, onLeave }: Props) {
   const [showParticipants, setShowParticipants] = useState(false);
   const [showGames, setShowGames] = useState(false);
   const [consentShown, setConsentShown] = useState(false);
+
+  /**
+   * LiveKit identities the host has granted a microphone to.
+   *
+   * Derived from the roster's grant flags, keyed on a joined string so the
+   * memo only produces a new Set when the grants actually change (otherwise
+   * the gate effect would tear down and re-run its listeners every render).
+   * Grants live on the server; this is only the projection the audio policy
+   * needs. Grants below the gate are harmless — a small room subscribes to
+   * every mic regardless.
+   */
+  const allowedMicKey = useMemo(() => {
+    const ids: string[] = [];
+    for (const p of state.participants) {
+      if (p.micAllowed && p.livekitIdentity) ids.push(p.livekitIdentity);
+    }
+    return ids.join('\n');
+  }, [state.participants]);
+  const allowedMicSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const identity of allowedMicKey.split('\n')) if (identity) set.add(identity);
+    return set;
+  }, [allowedMicKey]);
   // Join muted. The user asked for this explicitly: in a lecture nobody goes on
   // air by accident, and an unpublished mic is the single biggest audio-load
   // win. `true` here matches the connection behaviour in lib/livekit.ts, which
@@ -530,7 +565,7 @@ export default function MeetingRoom({ state, actions, onLeave }: Props) {
                   them is what made the lecture audio scratchy and layered.
                   Below the gate everyone stays subscribed, so a small call
                   still hears cross-talk normally. */}
-              <AudioSubscriptionGate room={liveKitRoom} />
+              <AudioSubscriptionGate room={liveKitRoom} allowedMic={allowedMicSet} />
               {viewMode === 'grid' ? (
                 <VideoGrid
           onSpeakerClick={(id) => {
@@ -792,8 +827,10 @@ export default function MeetingRoom({ state, actions, onLeave }: Props) {
                 participants={state.participants}
                 isHost={state.isHost}
                 currentId={state.participantId}
+                aboveGate={state.participants.length + 1 > AUDIO_SUBSCRIPTION_GATE}
                 onMute={actions.muteParticipant}
                 onCamera={actions.setParticipantCamera}
+                onMicAllow={actions.setParticipantMicAllowed}
                 onRemove={actions.removeParticipant}
               />
             )}

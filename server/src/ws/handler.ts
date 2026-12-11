@@ -12,6 +12,7 @@ import {
   saveTranscriptEvent,
   updateParticipantMuted,
   updateParticipantCamera,
+  updateParticipantMicAllowed,
   banParticipant,
   openParticipantSession,
   touchParticipantSession,
@@ -175,6 +176,12 @@ async function sendRoomState(roomId: string, ws: WebSocket, participantId?: stri
           isHost: p.is_host,
           isMuted: p.is_muted,
           isCameraOff: p.is_camera_off ?? false,
+          // Late joiners must see who already holds a mic grant, otherwise the
+          // host's roster and every client's audio policy drift apart.
+          micAllowed: p.mic_allowed ?? false,
+          // The audio policy keys on LiveKit identity, not our participant id,
+          // so the client needs the same value the server mutes by.
+          livekitIdentity: resolveLiveKitIdentity(p),
           handRaised: raisedHands.get(roomId)?.has(p.id) ?? false,
         })),
         transcriptionEnabled: room.transcription_enabled,
@@ -700,6 +707,45 @@ async function handleMessage(
       channelManager.broadcast(roomId, {
         type: 'participant:camera',
         payload: { targetId, isCameraOff: cameraOff },
+      });
+      break;
+    }
+
+    /**
+     * Host grants or revokes someone's microphone (lecture mode).
+     *
+     * Above AUDIO_SUBSCRIPTION_GATE the client only subscribes to mics that
+     * are unmuted AND granted, so this is the control that makes a large room
+     * usable at all. Without it every participant joined muted and the only
+     * host action was force-mute - nobody could ever be heard.
+     *
+     * Granting also unmutes the target: the point of a grant is to let them
+     * speak, and asking them to unmute themselves after being allowed is a
+     * second, easily-missed step.
+     */
+    case 'participant:mic_allow': {
+      const isHost = await checkIsHost(roomId, senderId);
+      if (!isHost) return;
+      const targetId = String(payload.targetId ?? '');
+      if (!targetId || targetId === senderId) return;
+      const allowed = payload.allowed === true;
+
+      const target = await updateParticipantMicAllowed(targetId, allowed);
+      if (!target) return;
+
+      // Revoking silences them on the media server, so it takes effect even if
+      // their client ignores the broadcast. Granting leaves their own mute
+      // state alone - they still choose whether to publish audio.
+      if (!allowed) {
+        await setParticipantMediaMuted(roomId, resolveLiveKitIdentity(target), {
+          audio: true,
+        });
+        await updateParticipantMuted(targetId, true);
+      }
+
+      channelManager.broadcast(roomId, {
+        type: 'participant:mic_allowed',
+        payload: { targetId, allowed },
       });
       break;
     }

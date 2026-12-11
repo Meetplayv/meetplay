@@ -31,6 +31,12 @@ export interface ParticipantRow {
   is_host: boolean;
   is_muted: boolean;
   is_camera_off: boolean;
+  /**
+   * Host granted this person a microphone. Above the room-size gate a mic is
+   * only heard when it is unmuted AND allowed, so this is the flag the host's
+   * "allow mic" button sets. Defaults false, including for the host.
+   */
+  mic_allowed: boolean;
   joined_at: string;
   livekit_identity: string | null;
   user_id: string | null;
@@ -323,6 +329,7 @@ export async function addParticipant(opts: {
     is_host: opts.isHost,
     is_muted: false,
     is_camera_off: false,
+    mic_allowed: false,
     joined_at: nowISO(),
     livekit_identity: uuid(),
     user_id: opts.userId ?? null,
@@ -623,6 +630,20 @@ export async function updateParticipantCamera(id: string, isCameraOff: boolean) 
   const p = store.participants.get(id);
   if (!p) return null;
   p.is_camera_off = isCameraOff;
+  return p;
+}
+
+/**
+ * Host granted (or revoked) this participant's microphone.
+ *
+ * Separate from `is_muted`: muted is "their mic is off", allowed is "they MAY
+ * have a mic on in a large room". Two different questions, and conflating them
+ * is what left a lecture with no way to let anyone speak.
+ */
+export async function updateParticipantMicAllowed(id: string, micAllowed: boolean) {
+  const p = store.participants.get(id);
+  if (!p) return null;
+  p.mic_allowed = micAllowed;
   return p;
 }
 

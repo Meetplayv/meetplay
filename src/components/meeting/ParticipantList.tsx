@@ -1,4 +1,4 @@
-import { FiVolume2, FiVolumeX, FiVideo, FiVideoOff, FiUserMinus, FiShield } from 'react-icons/fi';
+import { FiVolume2, FiVolumeX, FiVideo, FiVideoOff, FiUserMinus, FiShield, FiMic, FiMicOff } from 'react-icons/fi';
 import { LuHand } from 'react-icons/lu';
 
 interface Participant {
@@ -8,18 +8,36 @@ interface Participant {
   isMuted: boolean;
   isCameraOff: boolean;
   handRaised?: boolean;
+  /** Host granted them a microphone (lecture mode, rooms above the gate). */
+  micAllowed?: boolean;
 }
 
 interface Props {
   participants: Participant[];
   isHost: boolean;
   currentId: string | null;
+  /**
+   * How many remote audio publishers the client is decoding, and the room-size
+   * gate. When `aboveGate` is true the host sees the mic-grant control, because
+   * that is the only thing that can make a voice audible in a large room.
+   */
+  aboveGate?: boolean;
   onMute: (targetId: string, muted: boolean) => void;
   onCamera: (targetId: string, cameraOff: boolean) => void;
+  onMicAllow?: (targetId: string, allowed: boolean) => void;
   onRemove: (targetId: string) => void;
 }
 
-export default function ParticipantList({ participants, isHost, currentId, onMute, onCamera, onRemove }: Props) {
+export default function ParticipantList({
+  participants,
+  isHost,
+  currentId,
+  aboveGate = false,
+  onMute,
+  onCamera,
+  onMicAllow,
+  onRemove,
+}: Props) {
   return (
     <div className="flex flex-col h-full">
       <div className="px-4 py-3 border-b border-border">
@@ -48,6 +66,9 @@ export default function ParticipantList({ participants, isHost, currentId, onMut
                   {p.isMuted && (
                     <FiVolumeX className="w-3 h-3 text-muted flex-shrink-0" title="Muted by host" />
                   )}
+                  {aboveGate && p.micAllowed && (
+                    <FiMic className="w-3 h-3 text-primary flex-shrink-0" title="Mic allowed by host" />
+                  )}
                   {p.isCameraOff && (
                     <FiVideoOff className="w-3 h-3 text-muted flex-shrink-0" title="Camera off" />
                   )}
@@ -55,6 +76,18 @@ export default function ParticipantList({ participants, isHost, currentId, onMut
               </div>
               {isHost && !isMe && (
                 <div className="flex items-center gap-1">
+                  {/* Mic grant. Only above the audio gate: in a small room every
+                      unmuted mic is already audible, so the control would be a
+                      second way to say the same thing. */}
+                  {aboveGate && onMicAllow && (
+                    <button
+                      onClick={() => onMicAllow(p.id, !p.micAllowed)}
+                      className={`p-1.5 rounded-md hover:bg-bg-elevated transition-colors cursor-pointer ${p.micAllowed ? 'text-primary hover:text-secondary' : 'text-muted hover:text-foreground'}`}
+                      title={p.micAllowed ? 'Revoke microphone' : 'Allow microphone'}
+                    >
+                      {p.micAllowed ? <FiMic className="w-3.5 h-3.5" /> : <FiMicOff className="w-3.5 h-3.5" />}
+                    </button>
+                  )}
                   <button
                     onClick={() => onMute(p.id, !p.isMuted)}
                     className="p-1.5 rounded-md hover:bg-bg-elevated text-muted hover:text-foreground transition-colors cursor-pointer"

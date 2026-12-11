@@ -657,6 +657,15 @@ export async function updateParticipantCamera(id: string, isCameraOff: boolean) 
   return rows[0];
 }
 
+/** Host granted (or revoked) this participant's microphone (lecture mode). */
+export async function updateParticipantMicAllowed(id: string, micAllowed: boolean) {
+  const { rows } = await pool.query(
+    `UPDATE participants SET mic_allowed = $2 WHERE id = $1 RETURNING *`,
+    [id, micAllowed]
+  );
+  return rows[0];
+}
+
 // ─── Chat ─────────────────────────────────────────────
 
 export async function saveChatMessage(opts: {

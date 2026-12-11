@@ -117,6 +117,15 @@ const MIGRATIONS: string[] = [
   // 2026-08-06 — host camera-off moderation flag (participant:camera event)
   `ALTER TABLE participants ADD COLUMN IF NOT EXISTS is_camera_off BOOLEAN DEFAULT false`,
 
+  // 2026-12-11 — host-granted mic permission (lecture mode).
+  //
+  // Above AUDIO_SUBSCRIPTION_GATE (15) the client only decodes mics that are
+  // unmuted, which is what keeps a 50-person lecture from melting every
+  // browser's audio mixer. But nothing could GRANT a mic: everyone joined
+  // muted, and the only host control was force-MUTING someone. So in a large
+  // room nobody could ever be heard. This flag is the missing half.
+  `ALTER TABLE participants ADD COLUMN IF NOT EXISTS mic_allowed BOOLEAN DEFAULT false`,
+
   // 2026-08-08 — captions/transcription ON by default (main attraction):
   // new rooms start with transcription enabled so the demo works instantly.
   // Existing rooms are flipped on too — captions are the site's main feature

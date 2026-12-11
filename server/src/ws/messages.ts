@@ -41,6 +41,15 @@ export const ParticipantCameraPayload = z.object({
   targetId: z.string().uuid(),
   cameraOff: z.boolean().optional(),
 });
+/**
+ * Host grants or revokes a participant's microphone (lecture mode).
+ * Above the room-size gate a mic is only heard when it is unmuted AND allowed,
+ * so without this message a large room had no way to let anyone speak.
+ */
+export const ParticipantMicAllowPayload = z.object({
+  targetId: z.string().uuid(),
+  allowed: z.boolean(),
+});
 export const ParticipantRemovePayload = z.object({ targetId: z.string().uuid() });
 export const RoomLockPayload = z.object({});
 
@@ -62,6 +71,7 @@ export const ClientMessage = z.discriminatedUnion('type', [
   z.object({ type: z.literal('game:userMarket:create'), payload: UserMarketCreatePayload }),
   z.object({ type: z.literal('participant:mute'), payload: ParticipantMutePayload }),
   z.object({ type: z.literal('participant:camera'), payload: ParticipantCameraPayload }),
+  z.object({ type: z.literal('participant:mic_allow'), payload: ParticipantMicAllowPayload }),
   z.object({ type: z.literal('participant:remove'), payload: ParticipantRemovePayload }),
   z.object({ type: z.literal('room:lock'), payload: RoomLockPayload }),
   z.object({ type: z.literal('room:set-tile-shape'), payload: RoomTileShapePayload }),
@@ -105,6 +115,7 @@ export type ServerMessage =
   | { type: 'participant:left'; payload: { id: string } }
   | { type: 'participant:muted'; payload: { targetId: string; isMuted: boolean } }
   | { type: 'participant:camera'; payload: { targetId: string; isCameraOff: boolean } }
+  | { type: 'participant:mic_allowed'; payload: { targetId: string; allowed: boolean } }
   | { type: 'participant:removed'; payload: { targetId: string } }
   | { type: 'room:locked'; payload: Record<string, never> }
   /** Host changed the grid layout for everyone. */
