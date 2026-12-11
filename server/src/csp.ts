@@ -60,10 +60,15 @@
  *                  NOT get 'unsafe-inline'; Vite emits external module scripts.
  *   - frame-ancestors 'none' duplicates X-Frame-Options for modern browsers.
  *
- * The theme script in index.html is inline, so it is pinned by SHA-256 in
- * script-src rather than allowed with 'unsafe-inline'. The hash is computed
- * from the built HTML at boot (see themeScriptHash), so editing that script
- * cannot silently break the policy or silently disable it.
+ * Every inline script in index.html is pinned by SHA-256 in script-src rather
+ * than allowed with 'unsafe-inline'. The hashes are computed from the built
+ * HTML at boot (see themeScriptHashes), so editing any of them cannot silently
+ * break the policy or silently disable it.
+ *
+ * ALL of them, not one: CSP checks each inline script against the list, and a
+ * hash pin for a script that is not there does nothing while the scripts that
+ * ARE there are refused. That is not a theory - it blocked the app in
+ * production once.
  */
 
 import crypto from 'node:crypto';
@@ -75,8 +80,17 @@ export interface CspInputs {
   recordingBaseUrl: string;
   /** CLERK_PUBLISHABLE_KEY as configured, server side. Optional. */
   clerkPublishableKey?: string;
-  /** SHA-256 of the inline theme script in the served HTML, e.g. "sha256-abc...". Optional. */
-  themeScriptHash?: string;
+  /**
+   * SHA-256 of EVERY inline script in the served HTML, e.g. ["sha256-abc..."].
+   *
+   * A single hash was wrong: the served page has several inline scripts (the
+   * before-paint theme script, the old-browser gate, and Vite's two
+   * module/legacy loaders). CSP allows an inline script only if its own hash
+   * is listed, so pinning just one blocked the rest - including React's
+   * bootstrap - with "Executing inline script violates ... script-src" while
+   * the header looked perfectly configured.
+   */
+  themeScriptHashes?: string[];
 }
 
 /** Google Fonts serves the stylesheet and the font files from two hosts. */
@@ -175,7 +189,9 @@ export function buildCsp(inputs: CspInputs): string {
   const connect = ["'self'", ...toCspOrigin(inputs.livekitUrl), ...clerk];
   const media = ["'self'", 'blob:', ...toCspOrigin(inputs.recordingBaseUrl)];
   const scriptSrc = ["'self'", 'blob:', ...clerk];
-  if (inputs.themeScriptHash) scriptSrc.push(`'${inputs.themeScriptHash}'`);
+  for (const h of inputs.themeScriptHashes ?? []) {
+    if (h) scriptSrc.push(`'${h}'`);
+  }
   // Only widen img-src when accounts are on: with no Clerk there is nothing
   // to load from the proxy, and an unused origin is one more allowed host.
   const imgSrc = ["'self'", 'data:', 'blob:', ...(clerk.length ? CLERK_IMAGE_HOSTS : [])];

@@ -54,9 +54,11 @@ let CSP: string;
 const bootCfg = loadConfig();
 try {
   const cfg = bootCfg;
-  // The theme script is inline and must run before first paint, so it is
-  // allowed by hash. The hash is taken from the HTML we actually serve, which
-  // is the only way it cannot drift out of step with the script itself.
+  // The theme script and the old-browser gate are inline and must run before
+  // the app boots, so they are allowed by hash. The hashes are taken from the
+  // HTML we actually serve, which is the only way they cannot drift out of
+  // step with the scripts themselves. Every inline script is pinned — see the
+  // note in csp.ts on why one hash is not enough.
   const staticDirForCsp = process.env.STATIC_DIR ?? path.resolve(process.cwd(), 'dist');
   let themeHashes: string[] = [];
   try {
@@ -69,7 +71,7 @@ try {
     livekitUrl: cfg.livekitUrl,
     recordingBaseUrl: cfg.recordingS3?.publicBaseUrl ?? '',
     clerkPublishableKey: process.env.CLERK_PUBLISHABLE_KEY ?? process.env.VITE_CLERK_PUBLISHABLE_KEY,
-    themeScriptHash: themeHashes[0],
+    themeScriptHashes: themeHashes,
   });
   if (!cfg.livekitUrl) {
     app.log.warn('[csp] LIVEKIT_URL is not set — connect-src will allow same-origin only; calls will fail');
