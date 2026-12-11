@@ -74,20 +74,19 @@
       request or execute them until it has reached them, so putting the module
       entry after them delays React by however long they take.
 
-      The fix that matters is around the legacy polyfill below: it is only ever
-      requested by browsers without <script type="module"> support, but
-      `nomodule` scripts are NOT deferred in old engines, so an old browser
-      would parse the whole polyfill bundle before the legacy entry could run.
-      That cost is accepted — those browsers have no other path — while modern
-      browsers skip both tags entirely.
+      NEVER write a literal script tag in these comments. An HTML comment may
+      not contain a script end tag: the parser ends the element there, and
+      everything after it - including the gate script below - is rendered as
+      visible page text instead of running. That is exactly how a build shipped
+      a page whose gate never executed and whose comments appeared on screen.
     -->
     <script type="module" src="/src/main.tsx"></script>
 
     <!--
       OLD-BROWSER GATE — MUST STAY BELOW THE APP ENTRY.
 
-      A classic <script> is fetched and run while the parser waits, so anything
-      placed above the app entry blocks the app module from even being
+      A classic blocking script is fetched and run while the parser waits, so
+      anything placed above the app entry blocks the app module from even being
       requested. An earlier version lived ABOVE the entry, armed an 8s timer,
       and therefore gated the first paint of EVERY browser: React could not
       mount until those 8 seconds had elapsed, and the "cannot run video calls"
