@@ -9,7 +9,7 @@ import { Track, RoomEvent, type Room } from 'livekit-client';
 import TranscriptToggle from './TranscriptToggle';
 import ThemeToggle from '../ThemeToggle';
 
-const QUICK_EMOJIS = ['ðŸ‘', 'ðŸ˜‚', 'â¤ï¸', 'ðŸŽ‰', 'ðŸ¤”', 'ðŸ‘', 'ðŸ™Œ', 'ðŸ”¥'];
+const QUICK_EMOJIS = ['👍', '😂', '❤️', '🎉', '🤔', '👏', '🙌', '🔥'];
 
 interface Props {
   isHost: boolean;
@@ -21,11 +21,11 @@ interface Props {
    * tooltip, instead of silently failing on click.
    */
   recordingAvailable?: boolean;
-  /** Why recording is unavailable â€” shown to the host instead of a generic message. */
+  /** Why recording is unavailable — shown to the host instead of a generic message. */
   recordingReason?: string | null;
   /** Epoch ms the live recording began - drives the on-button elapsed clock. */
   recordingStartedAt?: number | null;
-  /** Authoritative mic state from MeetingRoom â€” works even when LiveKit is
+  /** Authoritative mic state from MeetingRoom — works even when LiveKit is
    *  disconnected (text mode) or the mic track hasn't been published yet.
    *  Previously the icon derived from micPub?.isMuted, which is `undefined`
    *  without a LiveKit connection, so the button always looked ON and clicking
@@ -164,34 +164,34 @@ export default function ControlBar({
 
   return (
     <div className="flex flex-wrap items-center justify-center gap-2 px-3 sm:px-4 py-2.5 sm:py-3 bg-bg-surface border-t border-border">
-      {/* Mic â€” the same button carries the state: filled slash icon + red tint
+      {/* Mic — the same button carries the state: filled slash icon + red tint
           when off, plain mic when on, so the answer is legible at a glance and
           not only in the tooltip. */}
       <button
         onClick={onToggleMic}
         className={`${btnClass} ${!isMicOn ? 'bg-destructive/20 text-destructive hover:bg-destructive/30' : ''}`}
-        title={isMicOn ? 'Microphone on â€” click to mute' : 'Microphone off â€” click to unmute'}
+        title={isMicOn ? 'Microphone on — click to mute' : 'Microphone off — click to unmute'}
         aria-label={isMicOn ? 'Microphone on' : 'Microphone off'}
         aria-pressed={isMicOn}
       >
         {isMicOn ? <FiMic className="w-4 h-4" /> : <FiMicOff className="w-4 h-4" />}
       </button>
 
-      {/* Camera â€” mirrors the mic button: crossed-out camera with a red tint
+      {/* Camera — mirrors the mic button: crossed-out camera with a red tint
           when off, plain camera when on. Camera is OFF by default when joining
           a large room, so the previous "always looks on" icon misled exactly
           the people who joined silent. */}
       <button
         onClick={onToggleCam}
         className={`${btnClass} ${camState === 'off' ? 'bg-destructive/20 text-destructive hover:bg-destructive/30' : ''}`}
-        title={camState === 'on' ? 'Camera on â€” click to turn off' : 'Camera off â€” click to turn on'}
+        title={camState === 'on' ? 'Camera on — click to turn off' : 'Camera off — click to turn on'}
         aria-label={camState === 'on' ? 'Camera on' : 'Camera off'}
         aria-pressed={camState === 'on'}
       >
         {camState === 'on' ? <FiVideo className="w-4 h-4" /> : <FiVideoOff className="w-4 h-4" />}
       </button>
 
-      {/* Screen share (desktop only â€” hidden on touch devices) */}
+      {/* Screen share (desktop only — hidden on touch devices) */}
       {!isTouchDevice && (
         <button onClick={onToggleScreenShare} className={btnClass} title="Share screen">
           <FiMonitor className="w-4 h-4" />
@@ -210,7 +210,7 @@ export default function ControlBar({
       {/* Low-data mode.
 
           This used to be reachable only by editing the URL (?lite=1) or by the
-          browser's Save-Data header â€” which meant the people who most need it
+          browser's Save-Data header — which meant the people who most need it
           (metered data, weak laptop) were the least likely to find it. It sits
           in the call bar because that is where the cost is happening, and it
           states the CURRENT state rather than only the action, same convention
@@ -226,8 +226,8 @@ export default function ControlBar({
           className={`${btnClass} ${liteMode ? 'bg-secondary/20 text-secondary' : ''}`}
           title={
             liteMode
-              ? 'Low-data mode ON â€” lower resolution, fewer streams'
-              : 'Low-data mode OFF â€” click to use less data'
+              ? 'Low-data mode ON — lower resolution, fewer streams'
+              : 'Low-data mode OFF — click to use less data'
           }
           aria-label={liteMode ? 'Low-data mode on' : 'Low-data mode off'}
           aria-pressed={liteMode}
@@ -266,7 +266,7 @@ export default function ControlBar({
 
       {/* Host: record the call.
           Egress needs an S3-compatible destination (see
-          server/src/livekit/recording.ts) â€” when the server has none the
+          server/src/livekit/recording.ts) — when the server has none the
           button is disabled with the reason in the tooltip rather than
           failing on click. The REC state renders for every participant so
           nobody is recorded unknowingly. */}
@@ -285,7 +285,7 @@ export default function ControlBar({
               : recordingAvailable
                 ? 'Record call'
                 : recordingReason ??
-                  'Recording unavailable â€” server has no storage destination configured'
+                  'Recording unavailable — server has no storage destination configured'
           }
         >
           {/* Filled dot while live, ring otherwise */}
@@ -322,7 +322,7 @@ export default function ControlBar({
 
       <div className="w-px h-6 bg-border mx-1" />
 
-      {/* Theme â€” a per-person display preference, so unlike the host-only
+      {/* Theme — a per-person display preference, so unlike the host-only
           controls above it is deliberately NOT host-gated: everyone in the
           call picks their own, and it is never sent to the server. */}
       <ThemeToggle />

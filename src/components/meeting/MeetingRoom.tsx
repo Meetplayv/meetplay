@@ -71,7 +71,7 @@ function AudioSubscriptionGate({
 /**
  * Room-size VIDEO gate.
  *
- * Audio had a gate; video never did â€” every tile decoded its own stream. A
+ * Audio had a gate; video never did — every tile decoded its own stream. A
  * 30-person grid meant 30 decoders on an integrated GPU, which is a slideshow
  * on a good laptop and a locked-up one on a 2-core netbook. Above the gate a
  * client keeps only the cameras it can actually see: the active speaker, the
@@ -133,7 +133,7 @@ export default function MeetingRoom({ state, actions, onLeave }: Props) {
    * memo only produces a new Set when the grants actually change (otherwise
    * the gate effect would tear down and re-run its listeners every render).
    * Grants live on the server; this is only the projection the audio policy
-   * needs. Grants below the gate are harmless â€” a small room subscribes to
+   * needs. Grants below the gate are harmless — a small room subscribes to
    * every mic regardless.
    */
   const allowedMicKey = useMemo(() => {
@@ -165,7 +165,7 @@ export default function MeetingRoom({ state, actions, onLeave }: Props) {
   const [followSpeaker, setFollowSpeaker] = useState(true);
   const [recordingNoticeDismissed, setRecordingNoticeDismissed] = useState(false);
   const [captionsNudgeDismissed, setCaptionsNudgeDismissed] = useState(false);
-  // Phone-only "â‹¯" overflow for secondary top-bar actions (invite, captions).
+  // Phone-only "⋯" overflow for secondary top-bar actions (invite, captions).
   // Those live inline on sm+, where there is room for them.
   const [toolsOpen, setToolsOpen] = useState(false);
   const toolsRef = useRef<HTMLDivElement>(null);
@@ -183,7 +183,7 @@ export default function MeetingRoom({ state, actions, onLeave }: Props) {
    * that keeps going black would be worse than the decode cost.
    *
    * Kept as a joined string so the memo only produces a new Set when the
-   * membership actually changes â€” otherwise the gate effect would re-run its
+   * membership actually changes — otherwise the gate effect would re-run its
    * listeners on every render and thrash subscriptions.
    */
   const videoKeepSet = useMemo(() => {
@@ -195,7 +195,7 @@ export default function MeetingRoom({ state, actions, onLeave }: Props) {
   }, [activeSpeakerId, state.participants, state.participantId]);
 
   // Close the overflow menu on an outside tap. Without this it stays open over
-  // the video â€” on a phone there is no hover-out to dismiss it, and the menu
+  // the video — on a phone there is no hover-out to dismiss it, and the menu
   // sits above the call, so it would occlude faces until something else was
   // tapped.
   useEffect(() => {
@@ -209,7 +209,7 @@ export default function MeetingRoom({ state, actions, onLeave }: Props) {
     return () => document.removeEventListener('pointerdown', onPointerDown);
   }, [toolsOpen]);
   // Caption display mode. A personal preference, so it lives here in
-  // localStorage rather than in room state â€” the server never needs to agree
+  // localStorage rather than in room state — the server never needs to agree
   // with the client about it, so there is no wire flag that can drift.
   // Defaults to hidden: a call looks exactly as it did before unless asked.
   // resolveTranscriptMode also maps the retired `transparent` value onto
@@ -219,7 +219,7 @@ export default function MeetingRoom({ state, actions, onLeave }: Props) {
     try {
       return resolveTranscriptMode(window.localStorage.getItem(TRANSCRIPT_MODE_KEY));
     } catch {
-      /* storage disabled (private mode) â€” fall through to the default */
+      /* storage disabled (private mode) — fall through to the default */
       return 'hidden';
     }
   });
@@ -228,7 +228,7 @@ export default function MeetingRoom({ state, actions, onLeave }: Props) {
     try {
       window.localStorage.setItem(TRANSCRIPT_MODE_KEY, mode);
     } catch {
-      /* ignore â€” the mode still applies for this session */
+      /* ignore — the mode still applies for this session */
     }
   }, []);
 
@@ -249,7 +249,7 @@ export default function MeetingRoom({ state, actions, onLeave }: Props) {
       room.off(RoomEvent.ActiveSpeakersChanged, apply);
     };
   }, [state.liveKitRoom, followSpeaker]);
-  // Whose hand is up right now â€” drives the button's pressed state, the participant
+  // Whose hand is up right now — drives the button's pressed state, the participant
   // list badge and the tile badge.
   const myHandRaised =
     state.participants.find((p) => p.id === state.participantId)?.handRaised ?? false;
@@ -269,7 +269,7 @@ export default function MeetingRoom({ state, actions, onLeave }: Props) {
   const [pendingHand, setPendingHand] = useState<boolean | null>(null);
   const effectiveHand = pendingHand ?? myHandRaised;
 
-  // Others' raises come from the participant diff â€” the derived, server-seeded
+  // Others' raises come from the participant diff — the derived, server-seeded
   // truth. Your own is announced at click time, so it is filtered out here to
   // avoid announcing it twice.
   useEffect(() => {
@@ -314,7 +314,7 @@ export default function MeetingRoom({ state, actions, onLeave }: Props) {
     );
     actions.toggleHand(next);
   }, [effectiveHand, actions, state.participantId]);
-  // LiveKit room context â€” null when the media server is unreachable or while
+  // LiveKit room context — null when the media server is unreachable or while
   // connecting. Reading the context directly (instead of useLocalParticipant)
   // is deliberate: the hook THROWS "No room provided" when the context is
   // undefined, which would crash the whole meeting (chat/games/captions are
@@ -329,7 +329,7 @@ export default function MeetingRoom({ state, actions, onLeave }: Props) {
 
   // A stop flips the button instantly but the link arrives later. Showing
   // "Recording saved" with nothing to click in that gap is worse than saying
-  // it is still finalizing â€” so track it and say which one we mean.
+  // it is still finalizing — so track it and say which one we mean.
   const [recordingPending, setRecordingPending] = useState(false);
   const wasRecordingRef = useRef(state.recording);
   useEffect(() => {
@@ -355,7 +355,7 @@ export default function MeetingRoom({ state, actions, onLeave }: Props) {
   });
 
   // Show consent banner when transcription is first enabled. Dismissal is
-  // permanent for this meeting (ref, not state â€” otherwise the effect re-fires
+  // permanent for this meeting (ref, not state — otherwise the effect re-fires
   // on every consentShown change and immediately re-shows the banner).
   const consentDismissedRef = useRef(false);
   useEffect(() => {
@@ -374,7 +374,7 @@ export default function MeetingRoom({ state, actions, onLeave }: Props) {
    * Deliberately not an instant re-configure: capture resolution, the
    * simulcast ladder, the codec and the video gate are all read when the Room
    * object is constructed, so applying it mid-call would mean republishing
-   * tracks and renegotiating â€” a fragile path for a setting people flip once.
+   * tracks and renegotiating — a fragile path for a setting people flip once.
    * We persist the choice and ask for a rejoin, which is honest about when it
    * takes effect instead of leaving a switch that appears to do nothing.
    */
@@ -409,7 +409,7 @@ export default function MeetingRoom({ state, actions, onLeave }: Props) {
   }, [localParticipant]);
 
   // Keep the ref in sync so the callback above always reads the latest state
-  // (it's excluded from deps deliberately â€” LiveKit identity changes would
+  // (it's excluded from deps deliberately — LiveKit identity changes would
   // otherwise re-create the handler and reset the toggle mid-press).
   const micMutedRef = useRef(micMuted);
   micMutedRef.current = micMuted;
@@ -458,7 +458,7 @@ export default function MeetingRoom({ state, actions, onLeave }: Props) {
   return (
     <div className="h-screen flex flex-col bg-bg-base">
       {/* Low-data mode just changed. Say what took effect and what waits for
-          the next join â€” a switch that silently does half its job is worse
+          the next join — a switch that silently does half its job is worse
           than no switch. Dismissible, and never blocks the controls. */}
       {liteRejoinNotice && (
         <div
@@ -482,7 +482,7 @@ export default function MeetingRoom({ state, actions, onLeave }: Props) {
           </button>
         </div>
       )}
-      {/* Captions & games OFF nudge â€” host only, dismissible. The entire
+      {/* Captions & games OFF nudge — host only, dismissible. The entire
           engagement layer (word guesses, bingo, quizzes) is starved without
           transcription, so make it loud. */}
       {state.isHost && !state.transcriptionEnabled && !captionsNudgeDismissed && (
@@ -513,9 +513,9 @@ export default function MeetingRoom({ state, actions, onLeave }: Props) {
       {/* Consent Banner */}
       <ConsentBanner visible={consentShown} onDismiss={handleDismissConsent} />
 
-      {/* STT/mic error banner â€” surfaced when the adapter can't capture
+      {/* STT/mic error banner — surfaced when the adapter can't capture
           (e.g. mic permission denied), so users see why captions are silent. */}
-      {/* Rate-limit notice â€” the server dropped frames because we flooded it */}
+      {/* Rate-limit notice — the server dropped frames because we flooded it */}
       {state.rateLimitNotice && (
         <div
           role="status"
@@ -558,7 +558,7 @@ export default function MeetingRoom({ state, actions, onLeave }: Props) {
         </div>
       )}
 
-      {/* LiveKit reconnecting banner â€” network blip, auto-retrying in background */}
+      {/* LiveKit reconnecting banner — network blip, auto-retrying in background */}
       {state.liveKitReconnecting && !state.liveKitConnected && (
         <div
           role="status"
@@ -566,8 +566,8 @@ export default function MeetingRoom({ state, actions, onLeave }: Props) {
         >
           <FiAlertTriangle className="w-4 h-4 text-amber-500 flex-shrink-0 animate-pulse" />
           <p className="flex-1 min-w-0">
-            <span className="font-semibold">Video &amp; audio reconnectingâ€¦</span>
-            <span className="text-muted"> â€” network blip detected, retrying automatically. Hang tight.</span>
+            <span className="font-semibold">Video &amp; audio reconnecting…</span>
+            <span className="text-muted"> — network blip detected, retrying automatically. Hang tight.</span>
           </p>
           <button
             onClick={onLeave}
@@ -590,7 +590,7 @@ export default function MeetingRoom({ state, actions, onLeave }: Props) {
           <FiAlertTriangle className="w-4 h-4 text-destructive flex-shrink-0" />
           <p className="flex-1 min-w-0">
             <span className="font-semibold">Video &amp; audio are unavailable</span>
-            <span className="text-muted"> â€” the media server isn't reachable. Chat, games and captions still work.</span>
+            <span className="text-muted"> — the media server isn't reachable. Chat, games and captions still work.</span>
           </p>
           <button
             onClick={onLeave}
@@ -610,7 +610,7 @@ export default function MeetingRoom({ state, actions, onLeave }: Props) {
           <FiCircle className="w-4 h-4 text-muted flex-shrink-0 animate-pulse" />
           <p className="flex-1 min-w-0">
             <span className="font-semibold">Recording stopped</span>
-            <span className="text-muted"> â€” finalizing the file and preparing your linkâ€¦</span>
+            <span className="text-muted"> — finalizing the file and preparing your link…</span>
           </p>
         </div>
       )}
@@ -625,10 +625,10 @@ export default function MeetingRoom({ state, actions, onLeave }: Props) {
               {state.recordingResult.finalizing ? 'Recording stopped' : 'Recording saved'}
             </span>
             {state.recordingResult.finalizing ? (
-              <span className="text-muted"> â€” the file is still finalizing; your link will appear here.</span>
+              <span className="text-muted"> — the file is still finalizing; your link will appear here.</span>
             ) : state.recordingResult.downloadUrl ? (
               <>
-                <span className="text-muted"> â€” </span>
+                <span className="text-muted"> — </span>
                 <a
                   href={state.recordingResult.downloadUrl}
                   target="_blank"
@@ -640,7 +640,7 @@ export default function MeetingRoom({ state, actions, onLeave }: Props) {
               </>
             ) : (
               <span className="text-muted">
-                {' '}â€” file finalized on the LiveKit server{state.recordingResult.filename ? ` (${state.recordingResult.filename})` : ''}. Ask the host for the download link.
+                {' '}— file finalized on the LiveKit server{state.recordingResult.filename ? ` (${state.recordingResult.filename})` : ''}. Ask the host for the download link.
               </span>
             )}
           </p>
@@ -660,7 +660,7 @@ export default function MeetingRoom({ state, actions, onLeave }: Props) {
           <FiAlertTriangle className="w-4 h-4 text-destructive flex-shrink-0" />
           <p className="flex-1 min-w-0">
             <span className="font-semibold">Recording failed</span>
-            <span className="text-muted"> â€” {state.recordingError}</span>
+            <span className="text-muted"> — {state.recordingError}</span>
           </p>
           <button
             onClick={() => setRecordingNoticeDismissed(true)}
@@ -675,13 +675,13 @@ export default function MeetingRoom({ state, actions, onLeave }: Props) {
       <div className="flex-1 flex overflow-hidden relative">
         {/* Video area */}
         <div className="flex-1 relative min-w-0">
-          {/* LiveKit media â€” only rendered when a room actually exists. The
+          {/* LiveKit media — only rendered when a room actually exists. The
               LiveKit hooks (useTracks, useRemoteParticipants) throw without a
               RoomContext, so in text mode (no media server) we render a
               placeholder instead of crashing the whole meeting. */}
           {liveKitRoom ? (
             <>
-              {/* Remote audio playback â€” attaches every participant's mic
+              {/* Remote audio playback — attaches every participant's mic
                   track to an <audio> element. Without this, remote audio is
                   received by the SDK but never played: total silence. */}
               <RoomAudioRenderer room={liveKitRoom} />
@@ -715,7 +715,7 @@ export default function MeetingRoom({ state, actions, onLeave }: Props) {
               )}
               {/* Quality readout. Renders only with ?debug=video in the URL
                   (hash-router form: #/room/<id>?debug=video), so a normal call
-                  sees nothing. Read-only getStats() â€” it never changes publish
+                  sees nothing. Read-only getStats() — it never changes publish
                   settings, so it cannot alter what it measures. */}
               <VideoDebug room={state.liveKitRoom} />
             </>
@@ -754,7 +754,7 @@ export default function MeetingRoom({ state, actions, onLeave }: Props) {
           )}
 
           {/* On-screen captions. `transcriptMode` is a plain on/off for this
-              text â€” it deliberately does not open a panel: the setting controls
+              text — it deliberately does not open a panel: the setting controls
               the captions in the middle of the screen, and a sidebar here would
               both cover the video and hide the very thing being toggled. */}
           <CaptionsOverlay
@@ -762,20 +762,20 @@ export default function MeetingRoom({ state, actions, onLeave }: Props) {
             mode={state.transcriptionEnabled ? transcriptMode : 'hidden'}
           />
 
-          {/* "Ada raised their hand" â€” the visible half of raising a hand. */}
+          {/* "Ada raised their hand" — the visible half of raising a hand. */}
           <HandRaiseToasts
             announcements={handAnnouncements}
             onDismiss={dismissHandAnnouncement}
           />
 
-          {/* Mic level meter â€” live proof audio is reaching the app. When the
+          {/* Mic level meter — live proof audio is reaching the app. When the
               STT adapter's AudioContext is running and the mic is open, these
               bars dance as you speak. Flat bars + no captions = mic/capture
               problem; dancing bars + no captions = Deepgram/network problem. */}
           {state.transcriptionEnabled && !micMuted && (
             <div
               className="absolute bottom-6 left-1/2 -translate-x-1/2 flex items-end gap-[3px] h-5 px-2.5 py-1 rounded-full bg-caption-bg/90 backdrop-blur-sm z-30"
-              title={sttLevel > 0.02 ? 'Microphone input detected' : 'Waiting for microphone inputâ€¦'}
+              title={sttLevel > 0.02 ? 'Microphone input detected' : 'Waiting for microphone input…'}
             >
               {[0.35, 0.6, 0.45, 0.75, 0.5].map((h, i) => {
                 const active = sttLevel > 0.02 && sttLevel > h * 0.7;
@@ -793,7 +793,7 @@ export default function MeetingRoom({ state, actions, onLeave }: Props) {
             </div>
           )}
 
-          {/* REC pill â€” visible to everyone while recording */}
+          {/* REC pill — visible to everyone while recording */}
           {state.recording && (
             <div className="absolute top-4 left-1/2 -translate-x-1/2 flex items-center gap-1.5 px-3 py-1.5 bg-destructive/90 text-white rounded-full text-xs font-semibold shadow-lg z-20">
               <FiCircle className="w-2.5 h-2.5 fill-white animate-pulse" />
@@ -803,7 +803,7 @@ export default function MeetingRoom({ state, actions, onLeave }: Props) {
 
           {/* Top-left controls: view mode (everyone) + tile shape (host only).
               Hosts get an extra button here, so on phones this cluster is the
-              one that collides with the right-hand actions â€” hence `max-w`
+              one that collides with the right-hand actions — hence `max-w`
               and wrapping: the row can fold onto two lines instead of running
               under the other cluster. */}
           <div className="absolute top-4 left-4 flex flex-wrap items-center gap-2 max-w-[calc(100%-8.5rem)] sm:max-w-none">
@@ -843,8 +843,8 @@ export default function MeetingRoom({ state, actions, onLeave }: Props) {
           </div>
 
           {/* Side panel buttons on video. On phones only the three quick-access
-              panels (Chat, People, Games) stay inline â€” Invite and the caption
-              toggle move into a "â‹¯" menu. Previously all five sat here at text
+              panels (Chat, People, Games) stay inline — Invite and the caption
+              toggle move into a "⋯" menu. Previously all five sat here at text
               size, so as host (one extra button on the left) they ran into each
               other. The menu is absolutely positioned under the button so it
               cannot widen the row. On sm+ nothing changes: every button is
@@ -957,7 +957,7 @@ export default function MeetingRoom({ state, actions, onLeave }: Props) {
         {/* Right side panel */}
         {sidePanelOpen && (
           <div className="absolute inset-y-0 right-0 w-full sm:w-80 sm:relative sm:inset-auto border-l border-border bg-bg-surface flex flex-col z-30 shadow-2xl sm:shadow-none">
-            {/* Mobile-visible close bar â€” on small screens the panel is a full-
+            {/* Mobile-visible close bar — on small screens the panel is a full-
                 width overlay (z-30) that otherwise traps the user with no exit. */}
             <div className="sm:hidden flex items-center justify-between px-4 py-3 border-b border-border">
               <span className="text-xs font-medium text-muted uppercase tracking-wider">
@@ -969,7 +969,7 @@ export default function MeetingRoom({ state, actions, onLeave }: Props) {
                 aria-label="Close panel"
                 title="Close"
               >
-                <span className="text-lg leading-none">âœ•</span>
+                <span className="text-lg leading-none">✕</span>
               </button>
             </div>
             {showChat && (
