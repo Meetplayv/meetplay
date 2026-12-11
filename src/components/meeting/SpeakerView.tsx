@@ -1,18 +1,24 @@
 import { useMemo } from 'react';
 import { VideoTrack, useTracks, useRemoteParticipants, useLocalParticipant, type TrackReference } from '@livekit/components-react';
-import { Track } from 'livekit-client';
+import { Track, type Room } from 'livekit-client';
 
 interface Props {
   activeSpeakerId?: string | null;
   className?: string;
+  /**
+   * The connected room, passed explicitly: these hooks resolve their room from
+   * useEnsureRoom(options.room) and would otherwise throw "No room provided",
+   * because MeetingRoom supplies our own RoomContext rather than the library's.
+   */
+  room: Room;
 }
 
-export default function SpeakerView({ activeSpeakerId, className = '' }: Props) {
-  const remoteParticipants = useRemoteParticipants();
-  const { localParticipant } = useLocalParticipant();
+export default function SpeakerView({ activeSpeakerId, className = '', room }: Props) {
+  const remoteParticipants = useRemoteParticipants({ room });
+  const { localParticipant } = useLocalParticipant({ room });
   const localId = localParticipant?.identity ?? null;
-  const cameraTracks = useTracks([Track.Source.Camera]);
-  const screenTracks = useTracks([Track.Source.ScreenShare, Track.Source.ScreenShareAudio]);
+  const cameraTracks = useTracks([Track.Source.Camera], { room });
+  const screenTracks = useTracks([Track.Source.ScreenShare, Track.Source.ScreenShareAudio], { room });
 
   const trackByParticipant = useMemo(() => {
     const map = new Map<string, TrackReference>();

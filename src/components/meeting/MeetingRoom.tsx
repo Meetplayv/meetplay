@@ -681,7 +681,7 @@ export default function MeetingRoom({ state, actions, onLeave }: Props) {
               {/* Remote audio playback â€” attaches every participant's mic
                   track to an <audio> element. Without this, remote audio is
                   received by the SDK but never played: total silence. */}
-              <RoomAudioRenderer />
+              <RoomAudioRenderer room={liveKitRoom} />
               {/* Room-size audio gate. Above AUDIO_SUBSCRIPTION_GATE (15)
                   publishers we stop decoding mics that cannot make a sound:
                   a muted participant is subscribed to for nothing, and 50 of
@@ -697,6 +697,7 @@ export default function MeetingRoom({ state, actions, onLeave }: Props) {
               <VideoSubscriptionGate room={liveKitRoom} keep={videoKeepSet} />
               {viewMode === 'grid' ? (
                 <VideoGrid
+          room={liveKitRoom}
           onSpeakerClick={(id) => {
             // A deliberate click wins over the automatic follow.
             setFollowSpeaker(false);
@@ -707,7 +708,7 @@ export default function MeetingRoom({ state, actions, onLeave }: Props) {
           tileShape={state.tileShape}
         />
               ) : (
-                <SpeakerView activeSpeakerId={activeSpeakerId} />
+                <SpeakerView activeSpeakerId={activeSpeakerId} room={liveKitRoom} />
               )}
               {/* Quality readout. Renders only with ?debug=video in the URL
                   (hash-router form: #/room/<id>?debug=video), so a normal call
@@ -1034,6 +1035,7 @@ export default function MeetingRoom({ state, actions, onLeave }: Props) {
         onLeave={handleEndOrLeave}
         showChat={showChat}
         showParticipants={showParticipants}
+        room={liveKitRoom}
       />
     </div>
   );

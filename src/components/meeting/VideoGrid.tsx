@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { LuHand } from 'react-icons/lu';
 import type { TileShape } from '../../types/games';
 import { VideoTrack, useTracks, useRemoteParticipants, useLocalParticipant, type TrackReference } from '@livekit/components-react';
-import { Track } from 'livekit-client';
+import { Track, type Room } from 'livekit-client';
 
 interface Props {
   onSpeakerClick?: (participantId: string) => void;
@@ -11,6 +11,16 @@ interface Props {
   /** Host-selected tile shape for the whole room. */
   tileShape?: TileShape;
   className?: string;
+  /**
+   * The connected room.
+   *
+   * These LiveKit hooks do not read our RoomContext: useTracks /
+   * useRemoteParticipants call useEnsureRoom(options.room) and throw "No room
+   * provided" when neither the hook argument nor the LIBRARY's context has a
+   * room. MeetingRoom provides our own context, so without this prop every
+   * call crashed the video area with a black error screen.
+   */
+  room: Room;
 }
 
 export default function VideoGrid({
@@ -18,11 +28,12 @@ export default function VideoGrid({
   raisedIds = [],
   tileShape = '16:9',
   className = '',
+  room,
 }: Props) {
-  const remoteParticipants = useRemoteParticipants();
-  const { localParticipant } = useLocalParticipant();
-  const cameraTracks = useTracks([Track.Source.Camera]);
-  const screenTracks = useTracks([Track.Source.ScreenShare, Track.Source.ScreenShareAudio]);
+  const remoteParticipants = useRemoteParticipants({ room });
+  const { localParticipant } = useLocalParticipant({ room });
+  const cameraTracks = useTracks([Track.Source.Camera], { room });
+  const screenTracks = useTracks([Track.Source.ScreenShare, Track.Source.ScreenShareAudio], { room });
   const [cols, setCols] = useState(2);
 
   const participantCount = remoteParticipants.length + 1;
