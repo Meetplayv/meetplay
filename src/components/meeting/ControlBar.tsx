@@ -6,7 +6,7 @@ import {
 } from 'react-icons/fi';
 import { LuHand } from 'react-icons/lu';
 import { RoomContext } from '@livekit/components-react';
-import { Track } from 'livekit-client';
+import { Track, RoomEvent } from 'livekit-client';
 import TranscriptToggle from './TranscriptToggle';
 import ThemeToggle from '../ThemeToggle';
 
@@ -109,27 +109,70 @@ export default function ControlBar({
   const micPub = localParticipant?.getTrackPublication(Track.Source.Microphone);
   const camPub = localParticipant?.getTrackPublication(Track.Source.Camera);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
+  // The camera track publication can be missing or stale at first paint (the
+  // track is published asynchronously after connect), and LiveKit keeps a
+  // publication object when a track is merely muted. Subscribing to the room's
+  // own events re-renders this bar when that changes, so the icon reflects the
+  // REAL camera state instead of a snapshot taken on mount.
+  const [, forceCamTick] = useState(0);
+  useEffect(() => {
+    if (!liveKitRoom) return;
+    const sync = () => forceCamTick((n) => n + 1);
+    liveKitRoom.on(RoomEvent.TrackPublished, sync);
+    liveKitRoom.on(RoomEvent.TrackUnpublished, sync);
+    liveKitRoom.on(RoomEvent.TrackMuted, sync);
+    liveKitRoom.on(RoomEvent.TrackUnmuted, sync);
+    liveKitRoom.on(RoomEvent.LocalTrackPublished, sync);
+    liveKitRoom.on(RoomEvent.LocalTrackUnpublished, sync);
+    return () => {
+      liveKitRoom.off(RoomEvent.TrackPublished, sync);
+      liveKitRoom.off(RoomEvent.TrackUnpublished, sync);
+      liveKitRoom.off(RoomEvent.TrackMuted, sync);
+      liveKitRoom.off(RoomEvent.TrackUnmuted, sync);
+      liveKitRoom.off(RoomEvent.LocalTrackPublished, sync);
+      liveKitRoom.off(RoomEvent.LocalTrackUnpublished, sync);
+    };
+  }, [liveKitRoom]);
   // Screen share needs getDisplayMedia (desktop only)
   const [isTouchDevice] = useState(
     () => typeof window !== 'undefined' && ('ontouchstart' in window || navigator.maxTouchPoints > 0)
   );
 
   const isMicOn = micMuted !== undefined ? !micMuted : !micPub?.isMuted;
-  const isCamOn = !camPub?.isMuted;
+  // Three states, not two: no camera track at all (never published, permission
+  // denied, or camera still off at join) is NOT the same as "camera on".
+  const camState: 'off' | 'on' = camPub && !camPub.isMuted ? 'on' : 'off';
 
   const btnClass =
     'flex items-center justify-center w-9 h-9 sm:w-10 sm:h-10 rounded-full bg-bg-elevated hover:bg-border text-foreground transition-colors duration-150 cursor-pointer active:scale-95';
 
   return (
     <div className="flex flex-wrap items-center justify-center gap-2 px-3 sm:px-4 py-2.5 sm:py-3 bg-bg-surface border-t border-border">
-      {/* Mic */}
-      <button onClick={onToggleMic} className={`${btnClass} ${!isMicOn ? 'bg-destructive/20 text-destructive' : ''}`} title={isMicOn ? 'Mute' : 'Unmute'}>
+      {/* Mic — the same button carries the state: filled slash icon + red tint
+          when off, plain mic when on, so the answer is legible at a glance and
+          not only in the tooltip. */}
+      <button
+        onClick={onToggleMic}
+        className={`${btnClass} ${!isMicOn ? 'bg-destructive/20 text-destructive hover:bg-destructive/30' : ''}`}
+        title={isMicOn ? 'Microphone on — click to mute' : 'Microphone off — click to unmute'}
+        aria-label={isMicOn ? 'Microphone on' : 'Microphone off'}
+        aria-pressed={isMicOn}
+      >
         {isMicOn ? <FiMic className="w-4 h-4" /> : <FiMicOff className="w-4 h-4" />}
       </button>
 
-      {/* Camera */}
-      <button onClick={onToggleCam} className={`${btnClass} ${!isCamOn ? 'bg-destructive/20 text-destructive' : ''}`} title={isCamOn ? 'Camera off' : 'Camera on'}>
-        {isCamOn ? <FiVideo className="w-4 h-4" /> : <FiVideoOff className="w-4 h-4" />}
+      {/* Camera — mirrors the mic button: crossed-out camera with a red tint
+          when off, plain camera when on. Camera is OFF by default when joining
+          a large room, so the previous "always looks on" icon misled exactly
+          the people who joined silent. */}
+      <button
+        onClick={onToggleCam}
+        className={`${btnClass} ${camState === 'off' ? 'bg-destructive/20 text-destructive hover:bg-destructive/30' : ''}`}
+        title={camState === 'on' ? 'Camera on — click to turn off' : 'Camera off — click to turn on'}
+        aria-label={camState === 'on' ? 'Camera on' : 'Camera off'}
+        aria-pressed={camState === 'on'}
+      >
+        {camState === 'on' ? <FiVideo className="w-4 h-4" /> : <FiVideoOff className="w-4 h-4" />}
       </button>
 
       {/* Screen share (desktop only — hidden on touch devices) */}

@@ -67,7 +67,7 @@ export interface MeetingState {
   recordingAvailable: boolean;
   /** Why recording is unavailable, verbatim from the server (null when it is available). */
   recordingReason: string | null;
-  recordingResult: { downloadUrl: string | null; filename: string | null } | null;
+  recordingResult: { downloadUrl: string | null; filename: string | null; finalizing?: boolean } | null;
   recordingError: string | null;
 }
 
@@ -424,7 +424,7 @@ export function useMeeting(): [MeetingState, MeetingActions] {
     );
 
     unsubs.push(
-      ws.on('recording:stopped', (payload: { recording: boolean; downloadUrl: string | null; filename: string | null }) => {
+      ws.on('recording:stopped', (payload: { recording: boolean; downloadUrl: string | null; filename: string | null; finalizing?: boolean }) => {
         // The state change only. The link arrives later as `recording:ready`,
         // because waiting for the upload to finish before flipping this made
         // the stop button look dead for up to a minute.
@@ -433,7 +433,13 @@ export function useMeeting(): [MeetingState, MeetingActions] {
         setRecordingError(null);
         // An empty payload here means "nothing was recording"; don't wipe a
         // link that a previous stop already delivered.
-        if (payload.downloadUrl || payload.filename) {
+        //
+        // `finalizing` is the server telling US a second stop landed while the
+        // first was still closing the file. Same end state (recording is off)
+        // but the notice must say "finalizing", not go silent.
+        if (payload.finalizing) {
+          setRecordingResult({ downloadUrl: null, filename: null, finalizing: true });
+        } else if (payload.downloadUrl || payload.filename) {
           setRecordingResult({ downloadUrl: payload.downloadUrl, filename: payload.filename });
         }
       })

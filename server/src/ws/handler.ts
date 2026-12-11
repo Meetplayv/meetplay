@@ -38,6 +38,7 @@ import {
 } from '../livekit/moderation.js';
 import {
   isRecording,
+  isStoppingRecording,
   recordingAvailability,
   recordingStartedAt,
   startRecording,
@@ -890,6 +891,20 @@ async function handleMessage(
     case 'recording:stop': {
       const isHost = await checkIsHost(roomId, senderId);
       if (!isHost) return;
+
+      // A second stop while the first is still closing the file is NOT
+      // "nothing was recording". The recording leaves the map the instant a
+      // stop is claimed, so without this the duplicate click got the same
+      // answer as a stray click in an idle room - which is exactly the case a
+      // host hits when the first click appears to do nothing.
+      if (!isRecording(roomId) && isStoppingRecording(roomId)) {
+        channelManager.sendTo(roomId, senderId, {
+          type: 'recording:stopped',
+          payload: { recording: false, downloadUrl: null, filename: null, finalizing: true },
+        });
+        break;
+      }
+
       // TWO PHASES, on purpose.
       //
       // Phase 1 is the state change: stop the egress and tell everyone RIGHT

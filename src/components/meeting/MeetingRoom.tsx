@@ -499,8 +499,12 @@ export default function MeetingRoom({ state, actions, onLeave }: Props) {
         >
           <FiCircle className="w-4 h-4 text-primary flex-shrink-0 fill-current" />
           <p className="flex-1 min-w-0">
-            <span className="font-semibold">Recording saved</span>
-            {state.recordingResult.downloadUrl ? (
+            <span className="font-semibold">
+              {state.recordingResult.finalizing ? 'Recording stopped' : 'Recording saved'}
+            </span>
+            {state.recordingResult.finalizing ? (
+              <span className="text-muted"> — the file is still finalizing; your link will appear here.</span>
+            ) : state.recordingResult.downloadUrl ? (
               <>
                 <span className="text-muted"> — </span>
                 <a

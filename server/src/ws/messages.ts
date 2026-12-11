@@ -122,7 +122,7 @@ export type ServerMessage =
   | { type: 'room:tileShape'; payload: { shape: '16:9' | '4:3' | 'fill' } }
   | { type: 'room:ended'; payload: Record<string, never> }
   | { type: 'recording:started'; payload: { recording: true; startedAt: number } }
-  | { type: 'recording:stopped'; payload: { recording: false; downloadUrl: string | null; filename: string | null } }
+  | { type: 'recording:stopped'; payload: { recording: false; downloadUrl: string | null; filename: string | null; finalizing?: boolean } }
   // Phase 2 of a stop: the file has finished uploading and the link is signed.
   // Sent only to the host, as its own event, because waiting for the upload
   // before announcing "stopped" made the stop button look dead for a minute.

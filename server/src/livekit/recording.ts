@@ -75,6 +75,13 @@ export interface RecordingAvailability {
 
 const recordings = new Map<string, ActiveRecording>();
 
+/**
+ * Rooms whose stop was claimed and whose upload is still being finalized.
+ * See isStoppingRecording(). Cleared when the finalize work lands, however it
+ * ends, so a stuck flag can never make a room permanently un-recordable.
+ */
+const stopping = new Set<string>();
+
 let cachedEgress: EgressClient | null = null;
 
 function getEgressClient(): EgressClient | null {
@@ -112,6 +119,20 @@ export function recordingAvailability(): RecordingAvailability {
 
 export function isRecording(roomName: string): boolean {
   return recordings.has(roomName);
+}
+
+/**
+ * A stop has been claimed for this room and its upload is still finalizing.
+ *
+ * The recording is gone from `recordings` the moment a stop begins, so
+ * `isRecording()` says false while the file is still being closed. That gap is
+ * what a second click landed in: the host saw no state change, clicked again,
+ * and the second stop found nothing. This flag lets the server answer that
+ * click truthfully ("stopping, here's where we are") instead of "nothing was
+ * recording".
+ */
+export function isStoppingRecording(roomName: string): boolean {
+  return stopping.has(roomName);
 }
 
 /** When the live recording began (epoch ms), or null when nothing is recording. */
@@ -214,12 +235,35 @@ export async function startRecording(
 /**
  * Stop the active recording and wait for the finalized file result.
  * Returns null when no recording was running for this room.
+ *
+ * `stopping` is registered the INSTANT the recording is claimed, before any
+ * await. A second stop (a host clicking twice because the first click seemed
+ * dead) therefore gets null immediately instead of running a second full
+ * stopEgress + waitForFileResult + bucket listing against the same egress -
+ * which returned null only after ~18s of polling, and the client's retry was
+ * long gone by then.
  */
 export async function stopRecording(roomName: string): Promise<RecordingResult | null> {
   const active = recordings.get(roomName);
   if (!active) return null;
   recordings.delete(roomName);
+  stopping.add(roomName);
+  try {
+    return await stopAndCollect(roomName, active);
+  } finally {
+    // Whether the stop succeeded, threw or bailed early, the room is no longer
+    // mid-stop. A lingering flag would block the honest "stopping" answer and
+    // could confuse a later record click after this file finished.
+    stopping.delete(roomName);
+  }
+}
 
+/** The actual stop work, split out so the `stopping` flag can be cleared once. */
+async function stopAndCollect(
+  roomName: string,
+  active: ActiveRecording,
+): Promise<RecordingResult | null> {
+  void roomName;
   const client = getEgressClient();
   const durationSec = Math.max(0, Math.round((Date.now() - active.startedAt) / 1000));
   if (!client) {
