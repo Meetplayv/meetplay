@@ -1,11 +1,13 @@
 import {
   Room,
   RoomEvent,
+  Track,
   VideoPresets,
   supportsVP9,
   type RemoteParticipant,
   type RoomConnectOptions,
 } from 'livekit-client';
+import { captureResolution, deviceProfile } from './deviceProfile';
 
 export interface LiveKitConnection {
   room: Room;
@@ -48,7 +50,7 @@ const CONNECT_OPTIONS: RoomConnectOptions = {
  *  - maintain-resolution: when bandwidth dips, keep detail and drop frames
  *    instead of smearing the picture (camera default is maintain-framerate).
  */
-const VIDEO_CAPTURE_RESOLUTION = { width: 1920, height: 1080 };
+const VIDEO_CAPTURE_RESOLUTION = { width: 1280, height: 720 };
 
 /**
  * Audio capture constraints, forced explicitly.
@@ -89,10 +91,17 @@ function pickVideoCodec(): 'vp9' | 'vp8' {
 }
 
 function createRoom(): Room {
+  const profile = deviceProfile();
+  const smallDevice = Boolean(profile && (profile.lowEnd || profile.lite));
   return new Room({
     adaptiveStream: true,
     dynacast: true,
-    videoCaptureDefaults: { resolution: VIDEO_CAPTURE_RESOLUTION },
+    videoCaptureDefaults: {
+      // The encoder sees exactly what the camera hands it, so the ceiling has
+      // to live here: a weak box capturing 1080p encodes three layers of a
+      // picture its own tile never displays.
+      resolution: profile ? captureResolution(profile) : VIDEO_CAPTURE_RESOLUTION,
+    },
     audioCaptureDefaults: AUDIO_CAPTURE_OPTIONS,
     publishDefaults: {
       videoCodec: pickVideoCodec(),
@@ -111,20 +120,23 @@ function createRoom(): Room {
       // Top layer is 720p: 1920x1080@30fps at the stock ~3 Mbps is starved
       // (clean 1080p wants 4.5-6 Mbps), so the common case becomes a sharp 720p
       // rather than a shredded 1080p. A grid tile is not 1080p wide.
-      videoSimulcastLayers: [
-        VideoPresets.h180,
-        VideoPresets.h360,
-        VideoPresets.h720,
-      ],
-      // Default encoding when simulcast isn't negotiated: 720p.
-      videoEncoding: VideoPresets.h720.encoding,
+      // Simulcast is three encodes of the same camera sharing one CPU. On a
+      // 2-core machine that alone decides whether the fan ever stops, so weak
+      // devices publish a single layer and let 'balanced' adapt it.
+      videoSimulcastLayers: smallDevice
+        ? [VideoPresets.h360]
+        : [VideoPresets.h180, VideoPresets.h360, VideoPresets.h720],
+      // Default encoding when simulcast isn't negotiated: 720p (360p when weak).
+      videoEncoding: (smallDevice ? VideoPresets.h360 : VideoPresets.h720).encoding,
       // 'balanced' instead of 'maintain-resolution': on a bandwidth dip, step
       // down to a clean lower layer rather than holding full resolution and
       // shredding detail into visible blocks at full pixel count.
       degradationPreference: 'balanced',
       // Screen share: default is 1080p @ 3 Mbps; bump to 4 Mbps so text and
       // slides stay crisp when presenting.
-      screenShareEncoding: { maxBitrate: 4_000_000, maxFramerate: 30 },
+      screenShareEncoding: smallDevice
+        ? { maxBitrate: 1_200_000, maxFramerate: 15 }
+        : { maxBitrate: 4_000_000, maxFramerate: 30 },
     },
   });
 }
@@ -474,6 +486,63 @@ export async function reconnectLiveKit(
     }
   }
   return null;
+}
+
+/**
+ * Selective VIDEO above this many remote cameras.
+ *
+ * Audio had a gate; video never did. Every tile decoded its own stream, so a
+ * 30-person grid meant 30 decoders running at once — on integrated graphics
+ * that is a slideshow, and on a 2-core laptop it is the whole CPU. Above this
+ * many cameras a client only keeps the ones it can actually see: whoever is
+ * speaking (and the local self-view), plus anything explicitly subscribed.
+ */
+export const VIDEO_SUBSCRIPTION_GATE = 9;
+
+/**
+ * Subscribe/unsubscribe remote camera video according to room size.
+ *
+ * Same shape as applyAudioSubscriptionPolicy: idempotent, cheap to call on
+ * every roster/track change, never touches the local participant.
+ *
+ * Small room   → subscribe to every camera (a normal call).
+ * Large room   → subscribe only to `keep` (the active speaker and pinned
+ *                tile). Everything else is unsubscribed, so the decoder stops
+ *                running for people nobody is looking at.
+ *
+ * `keep` is a set of LiveKit identities. Absent (undefined) means "no opinion"
+ * — the old behaviour, so a caller that knows nothing about speakers cannot
+ * accidentally black out the grid.
+ *
+ * On a lowEnd/lite device the gate drops to 4, since even 9 decoders is more
+ * than such a machine can sustain.
+ *
+ * Returns the number of remote cameras left subscribed (for the readout).
+ */
+export function applyVideoSubscriptionPolicy(
+  room: Room,
+  keep?: ReadonlySet<string>,
+): number {
+  const profile = deviceProfile();
+  const gate =
+    profile && (profile.lowEnd || profile.lite) ? 4 : VIDEO_SUBSCRIPTION_GATE;
+  const remote = [...room.remoteParticipants.values()];
+  const large = remote.length > gate;
+
+  let subscribed = 0;
+  for (const participant of remote) {
+    for (const pub of participant.videoTrackPublications.values()) {
+      // Camera only: screen share is a deliberate act, and blacking out a
+      // presenter's slides would be a worse failure than the decoder cost.
+      if (pub.source !== Track.Source.Camera) continue;
+      const shouldSubscribe = large ? (keep ? keep.has(participant.identity) : true) : true;
+      if (pub.isSubscribed !== shouldSubscribe) {
+        pub.setSubscribed(shouldSubscribe);
+      }
+      if (shouldSubscribe) subscribed++;
+    }
+  }
+  return subscribed;
 }
 
 export function disconnect(room: Room): void {

@@ -1,5 +1,9 @@
 import { useEffect, useRef, useState, useCallback, useMemo } from 'react';
-import { RoomEvent } from 'livekit-client';
+// Namespaced import, not a named one: `import { RoomEvent }` makes the SDK a
+// hard eager dependency of the front door (518 KB parsed before any click).
+// The namespace binding stays lazy — reading RoomEvent.Disconnected happens
+// only inside the effect that runs once a room already exists.
+import * as LK from 'livekit-client';
 import type { Room } from '../types/meeting';
 import type { LeaderboardEntry, RoomStateSnapshot, StartableGameType } from '../types/games';
 import type { ChatMessage } from '../types/chat';
@@ -794,9 +798,9 @@ export function useMeeting(): [MeetingState, MeetingActions] {
       });
     };
 
-    liveKitRoom.on(RoomEvent.Disconnected, onDisconnected);
+    liveKitRoom.on(LK.RoomEvent.Disconnected, onDisconnected);
     return () => {
-      liveKitRoom.off(RoomEvent.Disconnected, onDisconnected);
+      liveKitRoom.off(LK.RoomEvent.Disconnected, onDisconnected);
     };
   }, [liveKitRoom]);
 

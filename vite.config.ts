@@ -1,6 +1,7 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
+import legacy from '@vitejs/plugin-legacy'
 import svgr from 'vite-plugin-svgr'
 import clerkPreconnect from './scripts/clerk-preconnect.mjs'
 
@@ -21,6 +22,23 @@ export default defineConfig(() => ({
   plugins: [
     react(),
     tailwindcss(),
+
+    // LEGACY BUILD — the reason old browsers showed a blank page.
+    //
+    // With no build.target, Vite emits ES2020: `?.`, `??`, `#private fields`.
+    // Safari <= 13, Chrome <= 79 and old Android WebViews do not parse those,
+    // so the app threw a syntax error before React existed and the user saw a
+    // white screen with no explanation. This produces a transpiled nomodule
+    // bundle + polyfills for engines that cannot take the modern one.
+    legacy({
+      targets: ['chrome 64', 'safari 12', 'firefox 60', 'edge 79'],
+      // Inline the detection shim so the decision happens before any external
+      // script is even fetched — a blocked/failed polyfill must not leave the
+      // page blank.
+      renderLegacyChunks: true,
+      modernPolyfills: false,
+    }),
+
     // Adds preconnect/dns-prefetch for Clerk's frontend-API host so the
     // sign-in form is not waiting on a cold TLS handshake. No-op when no
     // publishable key is configured.
@@ -55,6 +73,29 @@ export default defineConfig(() => ({
       },
     },
   ],
+  build: {
+    // ES2017 + Safari 12: covers every engine that still has WebRTC. Anything
+    // older gets the legacy bundle above instead of a parse error.
+    target: ['es2017', 'safari12'],
+    // Keep the initial chunk small enough to matter on a 3G link.
+    cssCodeSplit: true,
+    chunkSizeWarningLimit: 700,
+    rollupOptions: {
+      output: {
+        // Split the two dependencies that dominate the bundle and change least
+        // often: they cache separately from app code, so a deploy does not
+        // force a re-download of React on a metered connection.
+        manualChunks(id) {
+          if (id.includes('node_modules')) {
+            if (/[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/.test(id)) return 'react';
+            if (/[\\/]node_modules[\\/]@clerk[\\/]/.test(id)) return 'clerk';
+            if (/[\\/]node_modules[\\/]livekit-client[\\/]/.test(id)) return 'livekit';
+          }
+          return undefined;
+        },
+      },
+    },
+  },
   server: {
     allowedHosts: true as const,
     hmr: false,

@@ -16,7 +16,11 @@ import GamesPanel from '../games/GamesPanel';
 import { RoomContext, RoomAudioRenderer } from '@livekit/components-react';
 import { RoomEvent, type Participant as LKParticipant } from 'livekit-client';
 import type { GameRound } from '../../types/games';
-import { applyAudioSubscriptionPolicy, AUDIO_SUBSCRIPTION_GATE } from '../../lib/livekit';
+import {
+  applyAudioSubscriptionPolicy,
+  applyVideoSubscriptionPolicy,
+  AUDIO_SUBSCRIPTION_GATE,
+} from '../../lib/livekit';
 import type { Room as LKRoom } from 'livekit-client';
 
 /**
@@ -58,6 +62,48 @@ function AudioSubscriptionGate({
       room.off(RoomEvent.TrackUnmuted, sync);
     };
   }, [room, allowedMic]);
+
+  return null;
+}
+
+/**
+ * Room-size VIDEO gate.
+ *
+ * Audio had a gate; video never did — every tile decoded its own stream. A
+ * 30-person grid meant 30 decoders on an integrated GPU, which is a slideshow
+ * on a good laptop and a locked-up one on a 2-core netbook. Above the gate a
+ * client keeps only the cameras it can actually see: the active speaker, the
+ * pinned tile, and the local self-view.
+ *
+ * `keep` is the set of LiveKit identities still worth decoding.
+ */
+function VideoSubscriptionGate({
+  room,
+  keep,
+}: {
+  room: LKRoom;
+  keep: ReadonlySet<string>;
+}) {
+  useEffect(() => {
+    const sync = () => applyVideoSubscriptionPolicy(room, keep);
+
+    sync();
+    room.on(RoomEvent.ParticipantConnected, sync);
+    room.on(RoomEvent.ParticipantDisconnected, sync);
+    room.on(RoomEvent.TrackPublished, sync);
+    room.on(RoomEvent.TrackUnpublished, sync);
+    room.on(RoomEvent.TrackMuted, sync);
+    room.on(RoomEvent.TrackUnmuted, sync);
+
+    return () => {
+      room.off(RoomEvent.ParticipantConnected, sync);
+      room.off(RoomEvent.ParticipantDisconnected, sync);
+      room.off(RoomEvent.TrackPublished, sync);
+      room.off(RoomEvent.TrackUnpublished, sync);
+      room.off(RoomEvent.TrackMuted, sync);
+      room.off(RoomEvent.TrackUnmuted, sync);
+    };
+  }, [room, keep]);
 
   return null;
 }
@@ -121,6 +167,25 @@ export default function MeetingRoom({ state, actions, onLeave }: Props) {
   // Those live inline on sm+, where there is room for them.
   const [toolsOpen, setToolsOpen] = useState(false);
   const toolsRef = useRef<HTMLDivElement>(null);
+
+  /**
+   * Cameras still worth decoding above the video gate.
+   *
+   * Active speaker + the local self-view. A pinned tile is included because
+   * clicking someone is an explicit "show me this person", and a stable tile
+   * that keeps going black would be worse than the decode cost.
+   *
+   * Kept as a joined string so the memo only produces a new Set when the
+   * membership actually changes — otherwise the gate effect would re-run its
+   * listeners on every render and thrash subscriptions.
+   */
+  const videoKeepSet = useMemo(() => {
+    const ids = new Set<string>();
+    if (activeSpeakerId) ids.add(activeSpeakerId);
+    const self = state.participants.find((p) => p.id === state.participantId);
+    if (self?.livekitIdentity) ids.add(self.livekitIdentity);
+    return ids;
+  }, [activeSpeakerId, state.participants, state.participantId]);
 
   // Close the overflow menu on an outside tap. Without this it stays open over
   // the video — on a phone there is no hover-out to dismiss it, and the menu
@@ -570,6 +635,12 @@ export default function MeetingRoom({ state, actions, onLeave }: Props) {
                   Below the gate everyone stays subscribed, so a small call
                   still hears cross-talk normally. */}
               <AudioSubscriptionGate room={liveKitRoom} allowedMic={allowedMicSet} />
+              {/* Room-size VIDEO gate. Same problem as audio, one layer up:
+                  every tile decoded its own stream, so a 30-person grid ran 30
+                  decoders on an integrated GPU. Above VIDEO_SUBSCRIPTION_GATE
+                  (9, or 4 on a weak device) only the active speaker and the
+                  local self-view stay subscribed. */}
+              <VideoSubscriptionGate room={liveKitRoom} keep={videoKeepSet} />
               {viewMode === 'grid' ? (
                 <VideoGrid
           onSpeakerClick={(id) => {

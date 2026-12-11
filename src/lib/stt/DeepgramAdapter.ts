@@ -518,6 +518,13 @@ export class DeepgramAdapter implements STTAdapter {
       // AudioWorklet: modern replacement for ScriptProcessorNode (which is
       // deprecated and logs a Chrome warning). Runs the PCM conversion on a
       // dedicated audio thread; the main thread just ships buffers to the WS.
+      //
+      // On old browsers this is skipped outright rather than attempted: the
+      // fallback is the difference between captions working and the whole
+      // transcription silently dying on a machine that cannot run a worklet.
+      if (!this.canTryWorklet(this.audioContext)) {
+        throw new Error('AudioWorklet unavailable');
+      }
       await this.setupWorklet(this.audioContext);
     } catch (err) {
       console.warn('[DeepgramAdapter] AudioWorklet unavailable, falling back to ScriptProcessorNode:', err);
@@ -598,6 +605,18 @@ export class DeepgramAdapter implements STTAdapter {
     this.processor.onaudioprocess = (e) => this.handleAudio(e);
     this.source?.connect(this.processor);
     this.processor.connect(ctx.destination);
+  }
+
+  /**
+   * Is AudioWorklet actually usable here?
+   *
+   * Feature-detection alone is not enough: `AudioWorkletNode` exists on Safari
+   * 14 and some old Android WebViews while `audioWorklet.addModule` still
+   * rejects (module scripts / blob URLs unsupported). Letting the try/catch
+   * decide costs one failed call and is the only reliable signal.
+   */
+  private canTryWorklet(ctx: AudioContext): boolean {
+    return typeof AudioWorkletNode !== 'undefined' && Boolean(ctx.audioWorklet?.addModule);
   }
 
   /**

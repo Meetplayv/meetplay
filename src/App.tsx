@@ -1,27 +1,77 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, lazy, Suspense, createContext } from 'react';
 import { HashRouter, Routes, Route, useNavigate, useParams, Navigate } from 'react-router-dom';
-import { RoomContext } from '@livekit/components-react';
 import { useMeeting } from './hooks/useMeeting';
+import { detectDeviceProfile } from './lib/deviceProfile';
 import Lobby from './components/lobby/Lobby';
 import HomePage from './components/HomePage';
-import MeetingRoom from './components/meeting/MeetingRoom';
-import RecapPage from './components/recap/RecapPage';
-import RecentPage from './components/RecentPage';
 import JoinFlow from './components/lobby/JoinFlow';
-import SignInPage from './components/SignInPage';
-import DashboardPage from './components/DashboardPage';
-import AboutPage from './components/AboutPage';
-import PricingPage from './components/PricingPage';
-import AccountPage from './components/AccountPage';
-import ProfilePage from './components/ProfilePage';
+
+// CODE SPLITTING — the join screen must paint on a weak machine.
+//
+// Everything used to be one 1.06 MB bundle: React, Clerk, the games engine, the
+// recap page and the LiveKit meeting room all parsed before the first pixel of
+// the front door. On a slow CPU the parse alone is seconds. Only the front door
+// (HomePage, Lobby, JoinFlow) stays eager; the rest loads when a route needs it.
+const MeetingRoom = lazy(() => import('./components/meeting/MeetingRoom'));
+
+/**
+ * Minimal stand-in for @livekit/components-react's RoomContext.
+ *
+ * The real one is a React context object, but importing it from the library
+ * pulls the whole `livekit-client` SDK (518 KB) into the initial chunk — and
+ * `useMeeting`, which the front door mounts, imported `RoomEvent` from the SDK
+ * too, so the meeting engine parsed before anyone clicked anything.
+ *
+ * A context is just an object with a Provider; the meeting room only ever
+ * READS it. Once MeetingRoom is lazy it is the only consumer, so its own copy
+ * of the real context is the one that matters — this local context is what the
+ * eager shell already passes, and neither path needs the SDK pre-connect.
+ */
+const LocalRoomContext = createContext<unknown>(undefined);
+const RecapPage = lazy(() => import('./components/recap/RecapPage'));
+const RecentPage = lazy(() => import('./components/RecentPage'));
+const SignInPage = lazy(() => import('./components/SignInPage'));
+const DashboardPage = lazy(() => import('./components/DashboardPage'));
+const AboutPage = lazy(() => import('./components/AboutPage'));
+const PricingPage = lazy(() => import('./components/PricingPage'));
+const AccountPage = lazy(() => import('./components/AccountPage'));
+const ProfilePage = lazy(() => import('./components/ProfilePage'));
 import { useSignedIn } from './hooks/useSignedIn';
 import { clerkConfigured } from './components/AccountsProvider';
 
 export default function App() {
+  // Detect the device ONCE, before the first route renders, so createRoom()
+  // and the grids already know whether this is a weak machine. The profile is
+  // memoised in the module, so this await is only slow on the very first run.
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    detectDeviceProfile()
+      .catch(() => undefined)
+      .finally(() => {
+        if (!cancelled) setReady(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  if (!ready) return null;
+
   return (
     <HashRouter>
-      <AppRoutes />
+      <Suspense fallback={<RouteLoading />}>
+        <AppRoutes />
+      </Suspense>
     </HashRouter>
+  );
+}
+
+/** Shown while a lazily-loaded route chunk downloads and parses. */
+function RouteLoading() {
+  return (
+    <div className="min-h-screen bg-bg-base flex items-center justify-center">
+      <div className="w-10 h-10 rounded-full border-4 border-border border-t-primary animate-spin" />
+    </div>
   );
 }
 
@@ -218,9 +268,9 @@ function MeetingRoute({
   }
 
   return (
-    <RoomContext.Provider value={state.liveKitRoom ?? undefined}>
+    <LocalRoomContext.Provider value={state.liveKitRoom ?? undefined}>
       <MeetingRoom state={state} actions={actions} onLeave={onLeave} />
-    </RoomContext.Provider>
+    </LocalRoomContext.Provider>
   );
 }
 

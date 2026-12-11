@@ -22,8 +22,6 @@
       omitted entirely, so keyless builds are untouched.
     -->
     <!-- CLERK_PRECONNECT -->
-    <link rel="preconnect" href="https://musical-rattler-840.clerk.accounts.dev" crossorigin />
-    <link rel="dns-prefetch" href="https://musical-rattler-840.clerk.accounts.dev" />
     <!--
       Applied before first paint so a light-theme visitor never sees a dark
       flash while React boots. Inline and dependency-free on purpose: anything
@@ -48,6 +46,64 @@
   </head>
   <body>
     <div id="root"></div>
+
+    <!--
+      OLD-BROWSER GATE.
+
+      The legacy build above covers engines that cannot parse ES2020, but a
+      browser with NO WebRTC at all (or one so old even the polyfilled bundle
+      fails) would still stare at a blank #root forever. This runs BEFORE the
+      app and, after a short grace period, explains the situation instead of
+      leaving a white screen. It removes itself the moment the app renders, so
+      a working browser never sees it.
+    -->
+    <script>
+      (function () {
+        var canCall =
+          typeof RTCPeerConnection !== 'undefined' &&
+          typeof navigator !== 'undefined' &&
+          !!navigator.mediaDevices &&
+          typeof navigator.mediaDevices.getUserMedia === 'function';
+        var root = document.getElementById('root');
+        var shown = false;
+        function reveal() {
+          if (shown || !root) return;
+          // App booted (React replaced the empty div) — nothing to say.
+          if (root.childElementCount > 0) return;
+          shown = true;
+          var box = document.createElement('div');
+          box.setAttribute('role', 'alert');
+          box.style.cssText =
+            'position:fixed;inset:0;display:flex;align-items:center;justify-content:center;' +
+            'padding:24px;font:14px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;' +
+            'background:#0b0f14;color:#e6edf3;text-align:center;z-index:2147483647';
+          box.innerHTML =
+            '<div style="max-width:460px">' +
+            '<h1 style="font-size:18px;margin:0 0 10px">This browser cannot run video calls</h1>' +
+            '<p style="margin:0 0 14px;color:#9aa7b2">' +
+            (canCall
+              ? 'MeetPlay could not start on this browser. It may be out of date, or a script was blocked.'
+              : 'This browser has no WebRTC support, which MeetPlay needs for audio and video.') +
+            '</p>' +
+            '<p style="margin:0;color:#9aa7b2">' +
+            'Try the latest Chrome, Edge, Firefox or Safari. On an older machine, open ' +
+            '<span style="color:#e6edf3">?lite=1</span> after reloading to use the simplest mode.' +
+            '</p></div>';
+          root.appendChild(box);
+        }
+        // Give the real app 8s to mount before suggesting it failed. Generous
+        // on a slow link, still far better than a silent white page.
+        window.setTimeout(reveal, 8000);
+        if (!canCall) {
+          // No WebRTC: nothing to wait for, say it now.
+          if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', reveal);
+          } else {
+            reveal();
+          }
+        }
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
