@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, lazy, Suspense, createContext } from 'react';
+import { useEffect, useRef, useState, lazy, Suspense } from 'react';
 import { HashRouter, Routes, Route, useNavigate, useParams, Navigate } from 'react-router-dom';
 import { useMeeting } from './hooks/useMeeting';
 import { detectDeviceProfile } from './lib/deviceProfile';
@@ -15,19 +15,28 @@ import JoinFlow from './components/lobby/JoinFlow';
 const MeetingRoom = lazy(() => import('./components/meeting/MeetingRoom'));
 
 /**
- * Minimal stand-in for @livekit/components-react's RoomContext.
+ * The room context handed to MeetingRoom.
  *
- * The real one is a React context object, but importing it from the library
- * pulls the whole `livekit-client` SDK (518 KB) into the initial chunk — and
- * `useMeeting`, which the front door mounts, imported `RoomEvent` from the SDK
- * too, so the meeting engine parsed before anyone clicked anything.
+ * This MUST be the same context object MeetingRoom reads from, so it lives in
+ * its own module that only imports `createContext` from React — importing the
+ * live context from '@livekit/components-react' here would pull the 518 KB SDK
+ * into the eager shell, which is what the split exists to prevent.
  *
- * A context is just an object with a Provider; the meeting room only ever
- * READS it. Once MeetingRoom is lazy it is the only consumer, so its own copy
- * of the real context is the one that matters — this local context is what the
- * eager shell already passes, and neither path needs the SDK pre-connect.
+ * WHY THIS IS A SEPARATE MODULE AND NOT A LOCAL createContext():
+ *
+ * Two `createContext()` calls produce two DIFFERENT objects even when their
+ * types match. A Provider of one is invisible to a consumer of the other, and
+ * useContext returns the default (undefined) forever. That shipped: App
+ * provided a local context while MeetingRoom read the library's, so the room
+ * was never seen. LiveKit connected fine — the console log showed
+ * "connected to Livekit Server version 1.13.11" — but the component still
+ * rendered the "Video & audio are unavailable" branch and no video, audio or
+ * media controls appeared on ANY call.
+ *
+ * The fix is not a cast or a fallback; it is that both sides must import the
+ * same binding.
  */
-const LocalRoomContext = createContext<unknown>(undefined);
+import { LocalRoomContext } from './lib/roomContext';
 const RecapPage = lazy(() => import('./components/recap/RecapPage'));
 const RecentPage = lazy(() => import('./components/RecentPage'));
 const SignInPage = lazy(() => import('./components/SignInPage'));
