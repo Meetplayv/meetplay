@@ -13,6 +13,26 @@ import { saveSessionSnapshot, clearSessionSnapshot, getSessionSnapshot, saveReca
 import { buildBingoCard } from '../lib/games/bingo';
 import { useWebSocket } from './useWebSocket';
 
+/**
+ * Why the media room was torn down.
+ *
+ * Four code paths call liveKitRoom.disconnect(), and they all produce the SAME
+ * console signature (three data channels aborting with "User-Initiated
+ * Abort", no reconnect attempt). When that appeared in a real user's console,
+ * diagnosing it meant reading the source and guessing which of the four had
+ * run — the log itself could not tell them apart.
+ *
+ * Recording the reason turns that guess into a fact the next time it happens,
+ * and lets the UI say "the host ended the meeting" instead of the flatly wrong
+ * "the media server isn't reachable".
+ */
+export type TeardownReason = 'left' | 'ended-by-host' | 'ended-by-me' | 'removed';
+
+export interface MeetingStateTeardown {
+  reason: TeardownReason;
+  at: number;
+}
+
 export interface MeetingState {
   room: Room | null;
   participants: Array<{ id: string; name: string; isHost: boolean; isMuted: boolean; isCameraOff: boolean; handRaised: boolean; micAllowed: boolean; livekitIdentity: string | null }>;
@@ -27,6 +47,11 @@ export interface MeetingState {
   liveKitConnected: boolean;
   liveKitReconnecting: boolean;
   livekitError: string | null;
+  /**
+   * Set when we disconnected on purpose, so the UI stops reporting a server
+   * outage for a hang-up we initiated. Null while a connection is expected.
+   */
+  teardown: MeetingStateTeardown | null;
   /** Transient notice when the server rate-limited our frames. */
   rateLimitNotice?: string | null;
   messages: ChatMessage[];
@@ -148,6 +173,9 @@ export function useMeeting(): [MeetingState, MeetingActions] {
   const [livekitUrl, setLivekitUrl] = useState('ws://localhost:7880');
   const [captions, setCaptions] = useState<MeetingState['captions']>([]);
   const [livekitError, setLivekitError] = useState<string | null>(null);
+  // Why the media room was dropped, when we dropped it on purpose. Null means
+  // "a connection is still expected here" — see TeardownReason.
+  const [teardown, setTeardown] = useState<MeetingStateTeardown | null>(null);
   // Set when the server drops our frames (flood protection in ws/handler.ts).
   const [rateLimitNotice, setRateLimitNotice] = useState<string | null>(null);
   // Host-controlled grid layout; 16:9 unless the host picks otherwise.
@@ -315,6 +343,7 @@ export function useMeeting(): [MeetingState, MeetingActions] {
           // drop LiveKit cleanly so no zombie connection survives.
           intentionallyLeftRef.current = true;
           reconnectInFlightRef.current = false;
+          setTeardown({ reason: 'removed', at: Date.now() });
           ws.disconnect();
           liveKitRoom?.disconnect();
           setRoom(null);
@@ -397,6 +426,7 @@ export function useMeeting(): [MeetingState, MeetingActions] {
         // room (re-joining + re-publishing media on the landing page).
         intentionallyLeftRef.current = true;
         reconnectInFlightRef.current = false;
+        setTeardown({ reason: 'ended-by-host', at: Date.now() });
         setRoom((prev) => prev ? { ...prev, state: 'ended' } : prev);
         ws.disconnect();
         liveKitRoom?.disconnect();
@@ -806,6 +836,7 @@ export function useMeeting(): [MeetingState, MeetingActions] {
 
   const createAndJoin = useCallback(async (name?: string, password?: string): Promise<string> => {
     intentionallyLeftRef.current = false;
+    setTeardown(null); // a connection is expected again
     const result = await api.createRoom(name, password);
     roomTokenRef.current = result.token;
     roomIdRef.current = result.room.id;
@@ -881,6 +912,7 @@ export function useMeeting(): [MeetingState, MeetingActions] {
       attendance?: { fullName?: string; matricNumber?: string }
     ) => {
       intentionallyLeftRef.current = false;
+      setTeardown(null); // a connection is expected again
       const result = await api.joinRoom(roomId, name, password, attendance);
     roomTokenRef.current = result.token;
     roomIdRef.current = result.room.id;
@@ -963,6 +995,7 @@ export function useMeeting(): [MeetingState, MeetingActions] {
     if (!snap) return false;
 
     intentionallyLeftRef.current = false;
+    setTeardown(null); // a connection is expected again
     try {
       const result = await api.joinRoom(snap.roomId, snap.participantName, snap.password);
       roomTokenRef.current = result.token;
@@ -1094,6 +1127,7 @@ export function useMeeting(): [MeetingState, MeetingActions] {
     // and the server-side room deletion races our disconnect.
     intentionallyLeftRef.current = true;
     reconnectInFlightRef.current = false;
+    setTeardown({ reason: 'ended-by-me', at: Date.now() });
     ws.send('room:end', {});
     if (token && roomId) {
       api
@@ -1162,6 +1196,7 @@ export function useMeeting(): [MeetingState, MeetingActions] {
   const leave = useCallback(() => {
     intentionallyLeftRef.current = true;
     reconnectInFlightRef.current = false;
+    setTeardown({ reason: 'left', at: Date.now() });
     ws.disconnect();
     liveKitRoom?.disconnect();
     setLiveKitRoom(null);
@@ -1412,6 +1447,7 @@ export function useMeeting(): [MeetingState, MeetingActions] {
     liveKitConnected,
     liveKitReconnecting,
     livekitError,
+    teardown,
     rateLimitNotice,
     messages,
     leaderboard,

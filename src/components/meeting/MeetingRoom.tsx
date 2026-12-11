@@ -578,8 +578,11 @@ export default function MeetingRoom({ state, actions, onLeave }: Props) {
         </div>
       )}
 
-      {/* LiveKit unavailable banner â€” meeting still works in text mode */}
-      {state.livekitError && !state.liveKitConnected && !state.liveKitReconnecting && (
+      {/* LiveKit unavailable banner. Suppressed while state.teardown is set:
+          a deliberate hang-up is not an outage, so the banner must never
+          claim a server failure for a room we disconnected from on purpose.
+          The meeting still works in text mode regardless. */}
+      {state.livekitError && !state.teardown && !state.liveKitConnected && !state.liveKitReconnecting && (
         <div
           role="alert"
           className="flex items-center gap-3 px-4 py-2.5 bg-destructive/10 border-b border-destructive/30 text-sm text-foreground"
@@ -719,10 +722,34 @@ export default function MeetingRoom({ state, actions, onLeave }: Props) {
           ) : (
             <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-center px-6">
               <FiAlertTriangle className="w-8 h-8 text-muted" />
-              <p className="text-sm text-muted">
-                Video &amp; audio are unavailable â€” the media server isn't reachable.
-              </p>
-              <p className="text-xs text-muted/70">Chat, games and captions still work.</p>
+              {/* A deliberate hang-up is NOT an outage. liveKitRoom is null in
+                  all four teardown paths, so this placeholder used to tell
+                  people "the media server isn't reachable" immediately after
+                  they left, ending the meeting, or were removed by the host.
+                  The wording now follows WHY the room is gone. */}
+              {state.teardown ? (
+                <>
+                  <p className="text-sm text-muted">
+                    {state.teardown.reason === 'left'
+                      ? "You left the call — video and audio are disconnected."
+                      : state.teardown.reason === 'removed'
+                        ? 'The host removed you from this meeting.'
+                        : 'This meeting has ended.'}
+                  </p>
+                  <p className="text-xs text-muted/70">
+                    {state.teardown.reason === 'ended-by-host' || state.teardown.reason === 'ended-by-me'
+                      ? 'Open the recap to see what was captured.'
+                      : 'Rejoin from the home page to come back.'}
+                  </p>
+                </>
+              ) : (
+                <>
+                  <p className="text-sm text-muted">
+                    Video &amp; audio are unavailable — the media server isn't reachable.
+                  </p>
+                  <p className="text-xs text-muted/70">Chat, games and captions still work.</p>
+                </>
+              )}
             </div>
           )}
 
