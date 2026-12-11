@@ -1,7 +1,7 @@
 import { useState, useCallback, useEffect, useMemo, useRef, useContext } from 'react';
 import type { MeetingState, MeetingActions } from '../../hooks/useMeeting';
 import { useStt } from '../../hooks/useStt';
-import { FiAlertTriangle, FiCircle, FiLink, FiMicOff, FiUsers, FiMoreHorizontal } from 'react-icons/fi';
+import { FiAlertTriangle, FiCircle, FiLink, FiMicOff, FiUsers, FiMoreHorizontal, FiWifi } from 'react-icons/fi';
 import VideoGrid from './VideoGrid';
 import VideoDebug from './VideoDebug';
 import SpeakerView from './SpeakerView';
@@ -9,6 +9,7 @@ import ControlBar from './ControlBar';
 import CaptionsOverlay, { TRANSCRIPT_MODES, resolveTranscriptMode, type TranscriptMode } from './Captions';
 import HandRaiseToasts from './HandRaiseToasts';
 import { diffHands, type HandAnnouncement } from '../../lib/meeting/handEvents';
+import { deviceProfile, setLiteMode } from '../../lib/deviceProfile';
 import ParticipantList from './ParticipantList';
 import ConsentBanner from './ConsentBanner';
 import ChatPanel from '../chat/ChatPanel';
@@ -167,6 +168,11 @@ export default function MeetingRoom({ state, actions, onLeave }: Props) {
   // Those live inline on sm+, where there is room for them.
   const [toolsOpen, setToolsOpen] = useState(false);
   const toolsRef = useRef<HTMLDivElement>(null);
+  // Ticks after a lite-mode flip so the control bar re-reads the profile.
+  const [, setLiteTick] = useState(0);
+  // Shown after flipping low-data mode, because part of the setting only takes
+  // effect on the next join (see handleToggleLiteMode).
+  const [liteRejoinNotice, setLiteRejoinNotice] = useState(false);
 
   /**
    * Cameras still worth decoding above the video gate.
@@ -361,6 +367,28 @@ export default function MeetingRoom({ state, actions, onLeave }: Props) {
     setConsentShown(false);
   }, []);
 
+  /**
+   * Flip low-data mode for THIS device and persist it.
+   *
+   * Deliberately not an instant re-configure: capture resolution, the
+   * simulcast ladder, the codec and the video gate are all read when the Room
+   * object is constructed, so applying it mid-call would mean republishing
+   * tracks and renegotiating — a fragile path for a setting people flip once.
+   * We persist the choice and ask for a rejoin, which is honest about when it
+   * takes effect instead of leaving a switch that appears to do nothing.
+   */
+  const handleToggleLiteMode = useCallback(() => {
+    const next = !(deviceProfile()?.lite ?? false);
+    // setLiteMode writes the preference AND refreshes the memoised profile, so
+    // the switch shows the new state immediately and the video gate shrinks on
+    // the next render. Capture resolution and simulcast are fixed at room
+    // creation, so those wait for the next join.
+    setLiteMode(next);
+    // Force a re-render: the profile is a module-level value, not React state.
+    setLiteTick((n) => n + 1);
+    setLiteRejoinNotice(true);
+  }, []);
+
   const handleToggleMic = useCallback(async () => {
     // Mute state is authoritative in React state so the button ALWAYS works,
     // even when LiveKit is disconnected (text mode) or the mic track hasn't
@@ -428,6 +456,31 @@ export default function MeetingRoom({ state, actions, onLeave }: Props) {
 
   return (
     <div className="h-screen flex flex-col bg-bg-base">
+      {/* Low-data mode just changed. Say what took effect and what waits for
+          the next join — a switch that silently does half its job is worse
+          than no switch. Dismissible, and never blocks the controls. */}
+      {liteRejoinNotice && (
+        <div
+          role="status"
+          className="flex items-center gap-3 px-4 py-2.5 bg-secondary/10 border-b border-secondary/30 text-sm text-foreground"
+        >
+          <FiWifi className="w-4 h-4 text-secondary flex-shrink-0" />
+          <p className="flex-1 min-w-0">
+            <span className="font-semibold">
+              Low-data mode {(deviceProfile()?.lite ?? false) ? 'on' : 'off'}.
+            </span>{' '}
+            <span className="text-muted">
+              Fewer video streams now. Close the tab or rejoin to change capture quality.
+            </span>
+          </p>
+          <button
+            onClick={() => setLiteRejoinNotice(false)}
+            className="text-muted hover:text-foreground text-xs underline cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
       {/* Captions & games OFF nudge — host only, dismissible. The entire
           engagement layer (word guesses, bingo, quizzes) is starved without
           transcription, so make it loud. */}
@@ -974,6 +1027,8 @@ export default function MeetingRoom({ state, actions, onLeave }: Props) {
         onToggleTranscription={() => actions.toggleTranscription(!state.transcriptionEnabled)}
         onRaiseHand={toggleHand}
         handRaised={effectiveHand}
+        liteMode={deviceProfile()?.lite ?? false}
+        onToggleLiteMode={handleToggleLiteMode}
         onSendEmoji={actions.sendEmoji}
         onLeave={handleEndOrLeave}
         showChat={showChat}

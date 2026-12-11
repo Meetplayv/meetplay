@@ -45,17 +45,59 @@
     </script>
   </head>
   <body>
-    <div id="root"></div>
+    <!--
+      STARTING LABEL — the first thing the parser paints.
+
+      This is deliberately not an empty root div. React clears whatever is
+      inside #root when it mounts, so this text survives exactly until the app
+      renders, which is the lifetime we want. Without it, a slow parse or a
+      blocked script shows a blank page, and a visitor cannot tell a slow load
+      from a broken one.
+
+      Inline styles only — the stylesheet is still downloading at this point.
+    -->
+    <div id="root">
+      <div
+        id="starting-label"
+        role="status"
+        aria-live="polite"
+        style="position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:#0b0f14;color:#8b98a5;font:14px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif"
+      >
+        Starting MeetPlay&hellip;
+      </div>
+    </div>
 
     <!--
-      OLD-BROWSER GATE.
+      THE APP ENTRY COMES FIRST.
 
-      The legacy build above covers engines that cannot parse ES2020, but a
-      browser with NO WebRTC at all (or one so old even the polyfilled bundle
-      fails) would still stare at a blank #root forever. This runs BEFORE the
-      app and, after a short grace period, explains the situation instead of
-      leaving a white screen. It removes itself the moment the app renders, so
-      a working browser never sees it.
+      Everything below is a classic (blocking) script. The HTML parser will not
+      request or execute them until it has reached them, so putting the module
+      entry after them delays React by however long they take.
+
+      The fix that matters is around the legacy polyfill below: it is only ever
+      requested by browsers without <script type="module"> support, but
+      `nomodule` scripts are NOT deferred in old engines, so an old browser
+      would parse the whole polyfill bundle before the legacy entry could run.
+      That cost is accepted — those browsers have no other path — while modern
+      browsers skip both tags entirely.
+    -->
+    <script type="module" src="/src/main.tsx"></script>
+
+    <!--
+      OLD-BROWSER GATE — MUST STAY BELOW THE APP ENTRY.
+
+      A classic <script> is fetched and run while the parser waits, so anything
+      placed above the app entry blocks the app module from even being
+      requested. An earlier version lived ABOVE the entry, armed an 8s timer,
+      and therefore gated the first paint of EVERY browser: React could not
+      mount until those 8 seconds had elapsed, and the "cannot run video calls"
+      panel the visitor then saw was drawn by the gate itself. A healthy
+      MeetPlay looked dead on every machine.
+
+      The legacy build covers engines that cannot parse ES2020, but a browser
+      with no WebRTC at all — or one so old even the polyfilled bundle fails —
+      would still stare at the starting label forever. This explains the
+      situation instead, and removes itself the moment the app renders.
     -->
     <script>
       (function () {
@@ -65,13 +107,20 @@
           !!navigator.mediaDevices &&
           typeof navigator.mediaDevices.getUserMedia === 'function';
         var root = document.getElementById('root');
-        var shown = false;
+        var box = null;
+
+        function appMounted() {
+          // Before React runs, #root holds only the starting label (marked by
+          // its id). Anything else means the app is alive and this gate has
+          // nothing left to do.
+          var label = document.getElementById('starting-label');
+          return !!root && (!label || root.childElementCount > 1);
+        }
+
         function reveal() {
-          if (shown || !root) return;
-          // App booted (React replaced the empty div) — nothing to say.
-          if (root.childElementCount > 0) return;
-          shown = true;
-          var box = document.createElement('div');
+          if (box || appMounted()) return;
+          if (root) root.innerHTML = '';
+          box = document.createElement('div');
           box.setAttribute('role', 'alert');
           box.style.cssText =
             'position:fixed;inset:0;display:flex;align-items:center;justify-content:center;' +
@@ -86,25 +135,28 @@
               : 'This browser has no WebRTC support, which MeetPlay needs for audio and video.') +
             '</p>' +
             '<p style="margin:0;color:#9aa7b2">' +
-            'Try the latest Chrome, Edge, Firefox or Safari. On an older machine, open ' +
+            "Try the latest Chrome, Edge, Firefox or Safari. On an older machine, open " +
             '<span style="color:#e6edf3">?lite=1</span> after reloading to use the simplest mode.' +
             '</p></div>';
-          root.appendChild(box);
+          (root || document.body).appendChild(box);
         }
-        // Give the real app 8s to mount before suggesting it failed. Generous
-        // on a slow link, still far better than a silent white page.
-        window.setTimeout(reveal, 8000);
-        if (!canCall) {
-          // No WebRTC: nothing to wait for, say it now.
-          if (document.readyState === 'loading') {
-            document.addEventListener('DOMContentLoaded', reveal);
-          } else {
-            reveal();
-          }
+
+        // A working app clears the label itself; the observer removes any
+        // panel that was already drawn, so a live MeetPlay can never end up
+        // underneath a "cannot run" message.
+        if (window.MutationObserver && root) {
+          new MutationObserver(function () {
+            if (box && appMounted()) {
+              if (box.parentNode) box.parentNode.removeChild(box);
+              box = null;
+            }
+          }).observe(root, { childList: true });
         }
+
+        // No WebRTC: nothing to wait for, say it now. Otherwise give a slow
+        // link time to download and parse the bundle before accusing it.
+        window.setTimeout(reveal, canCall ? 8000 : 0);
       })();
     </script>
-    <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
-

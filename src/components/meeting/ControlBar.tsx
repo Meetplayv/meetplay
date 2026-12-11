@@ -2,7 +2,7 @@ import { useState, useEffect, useContext } from 'react';
 import {
   FiMic, FiMicOff, FiVideo, FiVideoOff,
   FiMonitor, FiMessageSquare, FiUsers,
-  FiLogOut, FiSmile, FiCircle,
+  FiLogOut, FiSmile, FiCircle, FiWifi,
 } from 'react-icons/fi';
 import { LuHand } from 'react-icons/lu';
 import { RoomContext } from '@livekit/components-react';
@@ -42,6 +42,10 @@ interface Props {
   onRaiseHand?: () => void;
   /** True while MY hand is up, so the button can show it is latched. */
   handRaised?: boolean;
+  /** Whether this client is currently in low-data mode (device profile). */
+  liteMode?: boolean;
+  /** Flip low-data mode and persist it. The room reconnects to apply it. */
+  onToggleLiteMode?: () => void;
   onSendEmoji?: (emoji: string) => void;
   onLeave?: () => void;
   showChat: boolean;
@@ -96,6 +100,8 @@ export default function ControlBar({
   onToggleTranscription,
   onRaiseHand,
   handRaised = false,
+  liteMode = false,
+  onToggleLiteMode,
   onSendEmoji,
   onLeave,
   showChat,
@@ -190,6 +196,35 @@ export default function ControlBar({
         >
           <LuHand className="w-4 h-4" />
       </button>
+
+      {/* Low-data mode.
+
+          This used to be reachable only by editing the URL (?lite=1) or by the
+          browser's Save-Data header — which meant the people who most need it
+          (metered data, weak laptop) were the least likely to find it. It sits
+          in the call bar because that is where the cost is happening, and it
+          states the CURRENT state rather than only the action, same convention
+          as the mic and camera buttons.
+
+          Takes effect on the next join: capture resolution, simulcast and the
+          video gate are all decided when the room object is created, so the
+          toggle persists the preference and tells the user to rejoin rather
+          than pretending it applied instantly. */}
+      {onToggleLiteMode && (
+        <button
+          onClick={onToggleLiteMode}
+          className={`${btnClass} ${liteMode ? 'bg-secondary/20 text-secondary' : ''}`}
+          title={
+            liteMode
+              ? 'Low-data mode ON — lower resolution, fewer streams'
+              : 'Low-data mode OFF — click to use less data'
+          }
+          aria-label={liteMode ? 'Low-data mode on' : 'Low-data mode off'}
+          aria-pressed={liteMode}
+        >
+          <FiWifi className="w-4 h-4" />
+        </button>
+      )}
 
       {/* Emoji quick reaction */}
       <div className="relative">

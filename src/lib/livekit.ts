@@ -85,8 +85,32 @@ const AUDIO_CAPTURE_OPTIONS = {
  * supportsVP9 already excludes Safari/Firefox cases where SVC publishing is
  * broken.
  */
-function pickVideoCodec(): 'vp9' | 'vp8' {
+/**
+ * Pick the best codec this browser can actually publish.
+ *
+ * VP9 -> H.264 -> VP8.
+ *
+ * VP9 stays the default where it works: SVC spatial layers give better
+ * quality-per-bit, and `supportsVP9` already excludes the engines where SVC
+ * publishing is broken.
+ *
+ * H.264 is the important addition for OLD HARDWARE. An Intel laptop from 2012
+ * typically has a hardware H.264 encoder and only SOFTWARE VP8/VP9 — so on
+ * exactly the machines this work targets, VP8 is the CPU killer while H.264 is
+ * nearly free. H.264 has no SVC and a poorer simulcast ladder, which is fine:
+ * on those devices we already publish a single h360 layer.
+ *
+ * VP8 remains the last-resort fallback.
+ */
+function pickVideoCodec(): 'vp9' | 'h264' | 'vp8' {
+  const profile = deviceProfile();
+  const weak = Boolean(profile && (profile.lowEnd || profile.lite));
+
+  // On weak devices prefer hardware H.264 over software VP9 outright: the
+  // encoder, not the bitrate, is what they cannot afford.
+  if (weak && profile?.h264Hardware) return 'h264';
   if (supportsVP9()) return 'vp9';
+  if (profile?.h264Hardware) return 'h264';
   return 'vp8';
 }
 

@@ -38,23 +38,50 @@ export interface DeviceProfile {
   reasons: string[];
 }
 
-const LITE_STORAGE_KEY = 'meetplay.lite-mode';
+const LITE_STORAGE_KEY = 'meetplay.lite-off';
 
 /**
- * Read an explicit user choice. Stored as 'on'/'off'; anything else is unset.
- * Preference wins over detection — the machine is not the whole story.
+ * Legacy key from the first cut of lite mode, which wrote 'on'/'off' to a
+ * different name. Read once on startup so a choice made on the previous build
+ * is not silently forgotten, then deleted.
+ */
+const LITE_STORAGE_KEY_LEGACY = 'meetplay.lite-mode';
+
+/**
+ * The memoised profile lives ABOVE the helpers that invalidate it, because
+ * `let` is hoisted but not initialised: a function that touches `cached`
+ * during module evaluation would hit the temporal dead zone.
+ */
+let cached: DeviceProfile | null = null;
+
+/**
+ * Read an explicit user choice. `true` = force low-data mode, `false` = the
+ * user turned it off, `null` = never chose, so detection decides.
  */
 export function readLitePreference(): boolean | null {
   try {
     const v = window.localStorage.getItem(LITE_STORAGE_KEY);
     if (v === 'on') return true;
     if (v === 'off') return false;
+    // One-time migration from the earlier key name.
+    const legacy = window.localStorage.getItem(LITE_STORAGE_KEY_LEGACY);
+    if (legacy === 'on' || legacy === 'off') {
+      window.localStorage.setItem(LITE_STORAGE_KEY, legacy);
+      window.localStorage.removeItem(LITE_STORAGE_KEY_LEGACY);
+      return legacy === 'on';
+    }
   } catch {
     // private mode / storage disabled — no preference, fall through to detection
   }
   return null;
 }
 
+/**
+ * Persist the user's choice, or clear it with `null` to hand control back to
+ * detection. Writes invalidate the memoised profile — otherwise the current
+ * page keeps reporting the old answer and the toggle looks broken until a
+ * reload, which is the failure this seam exists to prevent.
+ */
 export function writeLitePreference(on: boolean | null): void {
   try {
     if (on === null) window.localStorage.removeItem(LITE_STORAGE_KEY);
@@ -62,6 +89,45 @@ export function writeLitePreference(on: boolean | null): void {
   } catch {
     // ignore
   }
+  cached = null;
+}
+
+/**
+ * Apply a lite-mode choice NOW, without rebuilding the room: capture and
+ * simulcast cannot change mid-call, but a slow link still needs the video
+ * subscription gate to shrink immediately.
+ *
+ * Returns the new profile so the caller can render the switch honestly.
+ */
+export function setLiteMode(on: boolean): DeviceProfile {
+  // Take the base BEFORE writing: writeLitePreference() invalidates the memo,
+  // so reading `cached` afterwards returns null and the fallback snapshot would
+  // silently replace everything detection already learned.
+  const base = cached;
+  writeLitePreference(on);
+  if (base) {
+    cached = { ...base, lite: on, reasons: withLiteReason(base.reasons, on, 'user preference') };
+    return cached;
+  }
+  // No profile yet (toggle before detection finished): a conservative snapshot
+  // beats throwing. lowEnd stays false so nothing is downgraded twice, and App
+  // re-detects on the next mount anyway.
+  cached = {
+    lowEnd: false,
+    lite: on,
+    webrtc: true,
+    h264Hardware: false,
+    audioWorklet: typeof AudioWorkletNode !== 'undefined',
+    cores: 8,
+    memoryGb: 'unknown',
+    reasons: on ? ['user preference'] : [],
+  };
+  return cached;
+}
+
+function withLiteReason(reasons: string[], lite: boolean, reason: string): string[] {
+  if (!lite) return reasons.filter((r) => r !== reason && r !== '?lite=1' && r !== 'Save-Data');
+  return reasons.includes(reason) ? reasons : [...reasons, reason];
 }
 
 /** `?lite=1` on the URL, read without touching the router's params. */
@@ -104,7 +170,6 @@ async function probeH264Hardware(): Promise<boolean> {
 }
 
 /** Memoised: probing is cheap but this is called from render paths. */
-let cached: DeviceProfile | null = null;
 
 export async function detectDeviceProfile(): Promise<DeviceProfile> {
   if (cached) return cached;
