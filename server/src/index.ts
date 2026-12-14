@@ -10,6 +10,9 @@ import { recapRoutes } from './routes/recap.js';
 import { livekitRoutes } from './routes/livekit.js';
 import { sttRoutes } from './routes/stt.js';
 import { meRoutes } from './routes/me.js';
+import { feedbackRoutes } from './routes/feedback.js';
+import { adminRoutes } from './routes/admin.js';
+import { seedFirstOwner } from './admin/auth.js';
 import { wsHandler } from './ws/handler.js';
 import { runMigrations } from './db/migrate.js';
 import { pingDb } from './db/queries.js';
@@ -230,6 +233,10 @@ await app.register(meRoutes);
 await app.register(recapRoutes);
 await app.register(livekitRoutes);
 await app.register(sttRoutes);
+await app.register(feedbackRoutes);
+await app.register(adminRoutes);
+
+await seedFirstOwner(app.log);
 
 // Abandoned-room data retention: purge rooms idle > ROOM_RETENTION_HOURS
 // (default 24h) so abandoned meetings don't keep transcripts in Postgres

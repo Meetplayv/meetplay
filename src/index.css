@@ -43,6 +43,8 @@
   --color-caption-fg: var(--c-caption-fg);
   --color-caption-accent: var(--c-caption-accent);
   --color-overlay: var(--c-overlay);
+  --color-series-1: var(--c-series-1);
+  --color-series-2: var(--c-series-2);
 }
 
 /* Dark — the shipped identity: near-black navy, calm blues & purples. */
@@ -68,6 +70,10 @@
   --c-caption-fg: oklch(0.97 0.005 264.95);
   --c-caption-accent: oklch(0.62 0.14 252.5);
   --c-overlay: oklch(0 0 0 / 0.6);
+  /* Chart series. Checked for colour-blind separation against this surface;
+     re-check both themes before changing either. */
+  --c-series-1: #3987e5;
+  --c-series-2: #199e70;
 }
 
 /* Light — opt-in, per person. Same hue story (blue / violet / teal), flipped for
@@ -102,6 +108,8 @@
      talking over the video, so it can never follow the page foreground. */
   --c-caption-accent: oklch(0.62 0.14 252.5);
   --c-overlay: oklch(0 0 0 / 0.6);
+  --c-series-1: #2a78d6;
+  --c-series-2: #1baf7a;
 }
 
 @layer base {

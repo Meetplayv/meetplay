@@ -416,6 +416,138 @@ const MIGRATIONS: string[] = [
   `CREATE UNIQUE INDEX IF NOT EXISTS idx_participants_room_matric
      ON participants(room_id, lower(matric_number))
      WHERE matric_number IS NOT NULL AND matric_number <> ''`,
+
+  // ── Usage history, feedback and administration ────────────────────────
+  //
+  // call_log / call_attendance are PERMANENT, so they deliberately have NO
+  // foreign key to rooms or participants: the abandoned-room purge must be able
+  // to delete a room (and its chat + transcript) without taking the usage
+  // numbers with it. They hold who was there, when, for how long and which
+  // features were used. Never put anything that was SAID in these tables.
+  `CREATE TABLE IF NOT EXISTS call_log (
+     room_id UUID PRIMARY KEY,
+     started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+     ended_at TIMESTAMPTZ,
+     captions_used BOOLEAN NOT NULL DEFAULT false,
+     recording_used BOOLEAN NOT NULL DEFAULT false,
+     games_used BOOLEAN NOT NULL DEFAULT false,
+     chat_used BOOLEAN NOT NULL DEFAULT false
+   )`,
+  // One row per person per UTC day, not per call: a room can stay open and be
+  // reused for days, and "daily active" has to count each of those days.
+  // `seconds` is NULL when the duration is unknown (calls that predate
+  // presence tracking), so averages can skip it instead of counting a zero.
+  `CREATE TABLE IF NOT EXISTS call_attendance (
+     participant_id UUID NOT NULL,
+     day DATE NOT NULL,
+     room_id UUID NOT NULL,
+     person_key TEXT NOT NULL,
+     user_id UUID,
+     display_name TEXT,
+     is_host BOOLEAN NOT NULL DEFAULT false,
+     joined_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+     last_seen_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+     seconds INTEGER,
+     PRIMARY KEY (participant_id, day)
+   )`,
+  `CREATE INDEX IF NOT EXISTS idx_call_attendance_day ON call_attendance(day)`,
+  `CREATE INDEX IF NOT EXISTS idx_call_attendance_person ON call_attendance(person_key)`,
+  `ALTER TABLE call_log ENABLE ROW LEVEL SECURITY`,
+  `ALTER TABLE call_attendance ENABLE ROW LEVEL SECURITY`,
+
+  // One-time backfill from rooms that already exist. Gated on call_log being
+  // empty, so it runs on the first boot after this ships and never again.
+  // Attendance goes FIRST because call_log is the gate for both.
+  `INSERT INTO call_attendance
+     (participant_id, day, room_id, person_key, user_id, display_name, is_host, joined_at, last_seen_at, seconds)
+   SELECT p.id, (x.joined_at AT TIME ZONE 'UTC')::date, p.room_id,
+          CASE WHEN u.id IS NOT NULL THEN 'user:' || u.id
+               WHEN p.user_id IS NOT NULL THEN 'guest:' || p.user_id
+               ELSE 'anon:' || p.id END,
+          u.id, p.name, coalesce(p.is_host, false), x.joined_at, x.last_seen_at, x.seconds
+     FROM participants p
+     LEFT JOIN users u ON u.id::text = p.user_id::text
+     CROSS JOIN LATERAL (
+       SELECT coalesce(min(s.joined_at), p.joined_at, now()) AS joined_at,
+              coalesce(max(s.last_seen_at), p.joined_at, now()) AS last_seen_at,
+              sum(extract(epoch FROM (coalesce(s.left_at, s.last_seen_at) - s.joined_at)))::int AS seconds
+         FROM participant_sessions s WHERE s.participant_id = p.id
+     ) x
+    WHERE p.room_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM call_log)
+   ON CONFLICT DO NOTHING`,
+  `INSERT INTO call_log (room_id, started_at, ended_at, captions_used, recording_used, games_used, chat_used)
+   SELECT r.id, coalesce(r.created_at, now()), r.ended_at,
+          EXISTS (SELECT 1 FROM transcript_events t WHERE t.room_id = r.id),
+          EXISTS (SELECT 1 FROM room_recordings c WHERE c.room_id = r.id),
+          EXISTS (SELECT 1 FROM game_rounds g JOIN game_submissions gs ON gs.round_id = g.id WHERE g.room_id = r.id),
+          EXISTS (SELECT 1 FROM chat_messages m WHERE m.room_id = r.id)
+     FROM rooms r
+    WHERE NOT EXISTS (SELECT 1 FROM call_log)
+   ON CONFLICT DO NOTHING`,
+
+  // One answer per person per call; the UNIQUE constraint is the guard.
+  `CREATE TABLE IF NOT EXISTS call_feedback (
+     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+     room_id UUID NOT NULL,
+     person_key TEXT NOT NULL,
+     user_id UUID,
+     display_name TEXT,
+     is_host BOOLEAN NOT NULL DEFAULT false,
+     rating SMALLINT NOT NULL CHECK (rating BETWEEN 1 AND 5),
+     issues TEXT[] NOT NULL DEFAULT '{}',
+     comment TEXT,
+     source TEXT NOT NULL,
+     status TEXT NOT NULL DEFAULT 'new',
+     handled_by TEXT,
+     handled_at TIMESTAMPTZ,
+     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+     UNIQUE (room_id, person_key)
+   )`,
+  `CREATE INDEX IF NOT EXISTS idx_call_feedback_created ON call_feedback(created_at DESC)`,
+  `ALTER TABLE call_feedback ENABLE ROW LEVEL SECURITY`,
+
+  // Staff accounts. Separate from `users` (customers, Clerk) on purpose: no
+  // customer sign-in path can ever produce an administrator.
+  `CREATE TABLE IF NOT EXISTS admin_users (
+     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+     email TEXT UNIQUE NOT NULL,
+     name TEXT NOT NULL,
+     password_hash TEXT NOT NULL,
+     role TEXT NOT NULL,
+     must_change_password BOOLEAN NOT NULL DEFAULT true,
+     disabled BOOLEAN NOT NULL DEFAULT false,
+     last_login_at TIMESTAMPTZ,
+     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+   )`,
+  // Only the SHA-256 of the session token is stored, so a leaked dump cannot
+  // be replayed as a login.
+  `CREATE TABLE IF NOT EXISTS admin_sessions (
+     token_hash TEXT PRIMARY KEY,
+     admin_id UUID NOT NULL REFERENCES admin_users(id) ON DELETE CASCADE,
+     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+     expires_at TIMESTAMPTZ NOT NULL
+   )`,
+  `CREATE INDEX IF NOT EXISTS idx_admin_sessions_admin ON admin_sessions(admin_id)`,
+  // One-time links for invitations and forgotten passwords. Hashed like sessions.
+  `CREATE TABLE IF NOT EXISTS admin_password_tokens (
+     token_hash TEXT PRIMARY KEY,
+     admin_id UUID NOT NULL REFERENCES admin_users(id) ON DELETE CASCADE,
+     expires_at TIMESTAMPTZ NOT NULL
+   )`,
+  `CREATE INDEX IF NOT EXISTS idx_admin_password_tokens_admin ON admin_password_tokens(admin_id)`,
+  `ALTER TABLE admin_password_tokens ENABLE ROW LEVEL SECURITY`,
+  `CREATE TABLE IF NOT EXISTS admin_audit (
+     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+     admin_id UUID,
+     admin_email TEXT NOT NULL,
+     action TEXT NOT NULL,
+     detail TEXT,
+     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+   )`,
+  `CREATE INDEX IF NOT EXISTS idx_admin_audit_created ON admin_audit(created_at DESC)`,
+  `ALTER TABLE admin_users ENABLE ROW LEVEL SECURITY`,
+  `ALTER TABLE admin_sessions ENABLE ROW LEVEL SECURITY`,
+  `ALTER TABLE admin_audit ENABLE ROW LEVEL SECURITY`,
 ];
 
 export async function runMigrations(): Promise<void> {

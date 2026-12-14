@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, lazy, Suspense } from 'react';
 import { HashRouter, Routes, Route, useNavigate, useParams, Navigate } from 'react-router-dom';
 import { useMeeting } from './hooks/useMeeting';
+import { useCallFeedback } from './hooks/useCallFeedback';
 import { detectDeviceProfile } from './lib/deviceProfile';
 import Lobby from './components/lobby/Lobby';
 import HomePage from './components/HomePage';
@@ -45,6 +46,7 @@ const AboutPage = lazy(() => import('./components/AboutPage'));
 const PricingPage = lazy(() => import('./components/PricingPage'));
 const AccountPage = lazy(() => import('./components/AccountPage'));
 const ProfilePage = lazy(() => import('./components/ProfilePage'));
+const AdminApp = lazy(() => import('./components/admin/AdminApp'));
 import { useSignedIn } from './hooks/useSignedIn';
 import { clerkConfigured } from './components/AccountsProvider';
 
@@ -92,6 +94,7 @@ function useParamsRoomId(): string | null {
 function AppRoutes() {
   const [state, actions] = useMeeting();
   const navigate = useNavigate();
+  const feedback = useCallFeedback(state.room);
 
   // When the meeting ends (host ends), go to recap
   useEffect(() => {
@@ -117,6 +120,7 @@ function AppRoutes() {
   };
 
   const handleLeave = () => {
+    feedback.askOnExit();
     actions.leave();
     navigate(clerkConfigured ? '/home' : '/');
   };
@@ -130,6 +134,7 @@ function AppRoutes() {
   };
 
   return (
+    <>
     <Routes>
       {/* Front door: the workspace itself (product-first, Google Classroom
           shape). Create and join are on screen immediately; no marketing hero.
@@ -190,8 +195,12 @@ function AppRoutes() {
       <Route path="/pricing" element={<PricingPage />} />
       <Route path="/account" element={<AccountPage />} />
               <Route path="/profile" element={<ProfilePage />} />
+      {/* Staff only. Its own email + password sign-in, unrelated to Clerk. */}
+      <Route path="/admin/*" element={<AdminApp />} />
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
+    {feedback.dialog}
+    </>
   );
 }
 

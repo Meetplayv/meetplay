@@ -4,6 +4,7 @@ import { deleteLiveKitRoom } from './livekit/moderation.js';
 import { stopRecordingForRoomEnd } from './livekit/recording.js';
 import { channelManager } from './ws/channels.js';
 import { omniClient } from './intelligence/omniClient.js';
+import { closeCall } from './usage/meter.js';
 import { computeAward, type AwardResult } from './ranks.js';
 
 /**
@@ -81,6 +82,7 @@ export async function endMeetingRoom(roomId: string): Promise<void> {
   await deleteLiveKitRoom(roomId);
   channelManager.broadcast(roomId, { type: 'room:ended', payload: {} });
   channelManager.closeRoom(roomId);
+  closeCall(roomId);
     // The room IS closed at this point, so throwing would turn a partial
     // failure into a "meeting failed to end" response from HTTP callers and
     // an unhandled rejection from the WS path. Surface it instead.

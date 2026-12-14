@@ -7,6 +7,7 @@
     "dev": "node scripts/dev.mjs",
     "build": "node scripts/build.mjs",
     "preview": "vite preview",
+    "admin:create": "node --env-file=.env --import tsx server/src/admin/createOwner.ts",
     "db:up": "docker run -d --name meetplay-pg-test -e POSTGRES_PASSWORD=testpass -e POSTGRES_USER=meetplay -e POSTGRES_DB=meetplay -p 55432:5432 postgres:17",
     "db:down": "docker rm -f meetplay-pg-test",
     "db:verify": "node scripts/verify-postgres.mjs",
