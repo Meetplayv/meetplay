@@ -1,8 +1,11 @@
 // Emails to staff: invitations and password links. Nothing here mails customers.
 //
-// Sent through Resend's HTTPS API rather than SMTP, because several hosts
-// (Railway's lower plans included) block outbound SMTP ports. Email is
-// optional: callers fall back to a temporary password when it is unavailable.
+// Sent through Clerk, which already handles customer accounts, so there is no
+// second email provider to set up. Clerk's send endpoint is EXPERIMENTAL: that
+// is why @clerk/backend is pinned to an exact version in package.json. Check
+// the changelog before upgrading it. Email is optional: callers fall back to a
+// temporary password when it is unavailable.
+import { createClerkClient } from '@clerk/backend';
 
 /**
  * Where links in emails point. Only ever from configuration: building it from
@@ -17,8 +20,16 @@ function appUrl(): string | null {
 }
 
 export function emailConfigured(): boolean {
-  return Boolean(process.env.RESEND_API_KEY?.trim() && process.env.EMAIL_FROM?.trim() && appUrl());
+  return Boolean(process.env.CLERK_SECRET_KEY?.trim() && process.env.EMAIL_FROM?.trim() && appUrl());
 }
+
+let client: ReturnType<typeof createClerkClient> | null = null;
+const clerk = () =>
+  (client ??= createClerkClient({
+    secretKey: process.env.CLERK_SECRET_KEY!.trim(),
+    // Only for scripts/verify-admin.mjs, which plays Clerk itself.
+    ...(process.env.CLERK_API_URL ? { apiUrl: process.env.CLERK_API_URL } : {}),
+  }));
 
 const escapeHtml = (s: string) =>
   s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -39,24 +50,21 @@ async function send({ to, subject, lines, button, link }: Mail): Promise<boolean
     `<p><a href="${escapeHtml(link)}" style="display:inline-block;padding:10px 18px;border-radius:8px;background:#2a6fc9;color:#fff;text-decoration:none">${escapeHtml(button)}</a></p>` +
     `<p style="color:#667;font-size:13px">If the button does not work, copy this address into your browser:<br>${escapeHtml(link)}</p></div>`;
   try {
-    const res = await fetch(`${process.env.RESEND_API_URL ?? 'https://api.resend.com'}/emails`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY!.trim()}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        from: process.env.EMAIL_FROM!.trim(),
-        to: [to],
-        subject,
-        html,
-        text: [...lines, link].join('\n\n'),
-      }),
-      signal: AbortSignal.timeout(10_000),
+    await clerk().emails.create({
+      // EMAIL_FROM's domain must be the one verified for sending in Clerk.
+      from: { address: process.env.EMAIL_FROM!.trim(), name: 'MeetPlay' },
+      to: { address: to },
+      subject,
+      html,
+      text: [...lines, link].join('\n\n'),
     });
-    // The provider's reason (unverified domain, bad key) is what an operator
-    // needs. The link itself must never be logged.
-    if (!res.ok) console.error(`[email] provider refused (${res.status}): ${(await res.text()).slice(0, 300)}`);
-    return res.ok;
+    return true;
   } catch (e) {
-    console.error('[email] send failed:', (e as Error)?.message ?? e);
+    // Clerk's reason (unverified domain, bad key) is what an operator needs.
+    // The link itself must never be logged.
+    const err = e as { status?: number; errors?: { message?: string }[]; message?: string };
+    const reason = err.errors?.map((x) => x.message).join('; ') || err.message || String(e);
+    console.error(`[email] Clerk refused${err.status ? ` (${err.status})` : ''}: ${reason.slice(0, 300)}`);
     return false;
   }
 }

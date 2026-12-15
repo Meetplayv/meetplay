@@ -56,13 +56,21 @@ export default function FeedbackPage({ permissions }: { permissions: Permission[
       {data && (
         <div className="grid lg:grid-cols-3 gap-4 mb-6">
           <div className="grid grid-cols-2 lg:grid-cols-1 gap-4">
-            <Stat label="Average rating" value={num(data.summary.avgRating, ' / 5')} hint={`From ${num(data.summary.count)} responses`} />
-            <Stat label="Waiting for review" value={num(data.summary.open)} />
+            <Stat label="Average rating"
+              tip="The average of all star ratings in the selected date range. The search, status and rating filters below do not change it."
+              value={num(data.summary.avgRating, ' / 5')} hint={`From ${num(data.summary.count)} responses`} />
+            <Stat label="Waiting for review"
+              tip="Feedback in the selected date range still marked New. It leaves this count when someone changes it to Reviewed or Resolved."
+              value={num(data.summary.open)} />
           </div>
-          <Card title="Ratings">
+          <Card title="Ratings"
+            tip="How many people chose each number of stars in the selected date range."
+          >
             <Bars rows={data.summary.ratings.map((r) => ({ label: `${r.rating} ${r.rating === 1 ? 'star' : 'stars'}`, value: r.count }))} />
           </Card>
-          <Card title="What went wrong">
+          <Card title="What went wrong"
+            tip="Problems people ticked when giving feedback. One person can tick several, so these can add up to more than the number of responses."
+          >
             {data.summary.issues.length ? (
               <Bars rows={data.summary.issues.map((i) => ({ label: issueLabel(i.issue), value: i.count }))} />
             ) : (

@@ -4,8 +4,8 @@
 //   ADMIN_EMAIL=... ADMIN_PASSWORD=... node scripts/verify-admin.mjs [base]
 //
 // To cover the email flows too, start the server with
-//   RESEND_API_KEY=test EMAIL_FROM=test@example.test APP_URL=http://app.test RESEND_API_URL=http://localhost:4999
-// and run this with MAIL_PORT=4999: it then plays the mail provider itself.
+//   CLERK_SECRET_KEY=sk_test_x EMAIL_FROM=test@example.test APP_URL=http://app.test CLERK_API_URL=http://localhost:4999
+// and run this with MAIL_PORT=4999: it then plays Clerk's email API itself.
 //
 // Writes test rooms, feedback and team members, so run it against a local or
 // disposable server only (default http://localhost:3001). Needs Node 22+.
@@ -64,7 +64,7 @@ if (MAIL_PORT) {
   }).listen(Number(MAIL_PORT));
 }
 const lastToken = (to) => {
-  const mail = inbox.filter((m) => m.to[0] === to).pop();
+  const mail = inbox.filter((m) => m.to.address === to).pop();
   return mail?.text.match(/^http:\/\/app\.test\/#\/admin\/set-password\?token=(\S+)$/m)?.[1];
 };
 const setPassword = (token, password) => call('POST', '/api/admin/set-password', { body: { token, password } });

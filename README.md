@@ -153,8 +153,8 @@ Typechecks: `npx tsc --noEmit -p tsconfig.json` (client) and same in `server/`.
 - **Locked out?** `npm run admin:create -- you@example.com "Your Name"` (reads `.env`), or
   `node server/dist/admin/createOwner.js <email> "<name>"` in the container, creates or
   restores an owner and prints a temporary password.
-- **Emails** (invitations, forgotten passwords) need `RESEND_API_KEY`, `EMAIL_FROM` and
-  `APP_URL`. Without them, owners get a temporary password on screen to pass on.
+- **Emails** (invitations, forgotten passwords) go through Clerk and need
+  `CLERK_SECRET_KEY`, `EMAIL_FROM` (on Clerk's verified sending domain) and `APP_URL`. Without them, owners get a temporary password on screen to pass on.
 - **Usage history** (`call_log`, `call_attendance`) outlives the room purge. It holds
   who, when, how long and which features, never what was said.
 
