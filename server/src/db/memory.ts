@@ -245,6 +245,11 @@ export async function getUserById(id: string): Promise<UserRow | null> {
   return store.users.get(id) ?? null;
 }
 
+/** Every account, for the admin area (see adminMemory.ts). */
+export async function listUsers(): Promise<UserRow[]> {
+  return [...store.users.values()];
+}
+
 // ─── Rooms ──────────────────────────────────────────────────
 
 export async function createRoom(opts: {

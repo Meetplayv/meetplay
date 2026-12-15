@@ -20,6 +20,7 @@ import {
   closeStaleParticipantSessions,
 } from '../db/queries.js';
 import { channelManager } from './channels.js';
+import { startMeter, noteFeature } from '../usage/meter.js';
 
 /**
  * Finals below this confidence are still broadcast as captions (UI dims
@@ -362,7 +363,9 @@ export async function wsHandler(socket: WebSocket, request: FastifyRequest) {
     void dispatch(msg);
   });
 
+  let stopMeter: (() => void) | null = null;
   socket.on('close', () => {
+    stopMeter?.();
     channelManager.leave(roomId, participantId);
     unregisterConnection(roomId, participantId);
     // A hand cannot stay raised after the person leaves.
@@ -406,6 +409,7 @@ export async function wsHandler(socket: WebSocket, request: FastifyRequest) {
   // Join channel
   channelManager.join(roomId, participantId, participant.name, socket);
   registerConnection(roomId, participantId);
+  stopMeter = startMeter(roomId, participant);
 
   // PRESENCE: open (or extend) this person's attendance session.
   //
@@ -476,6 +480,7 @@ async function handleMessage(
         participantId: senderId,
         content,
       });
+      noteFeature(roomId, 'chat');
       channelManager.broadcast(roomId, {
         type: 'chat:received',
         payload: {
@@ -582,6 +587,7 @@ async function handleMessage(
 
       // Persist final utterances (synthetic mock IDs may fail FK — that's OK)
       if (isFinal && !belowFloor) {
+        noteFeature(roomId, 'captions');
         try {
           await saveTranscriptEvent({
             roomId,
@@ -634,6 +640,7 @@ async function handleMessage(
       if (!roundId) return;
       const engine = getGameEngine(roomId);
       await engine.submitAnswer(roundId, senderId, sender.name, payload.answer);
+      noteFeature(roomId, 'games');
       break;
     }
 
@@ -880,6 +887,7 @@ async function handleMessage(
         }
         break;
       }
+      noteFeature(roomId, 'recording');
       // Everyone sees the REC indicator, so nobody is recorded unknowingly.
       channelManager.broadcast(roomId, {
         type: 'recording:started',

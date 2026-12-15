@@ -179,6 +179,11 @@ GET  /api/me        -> read-only identity check (never writes)`}</CodeBlock>
           and your rooms. Captions and recaps are tied to the meeting. Nothing is sold, and no
           advertising trackers are loaded on these pages.
         </p>
+        <p>
+          We keep a record of each call for our own statistics: who was in it, when, for how long,
+          and whether captions, games, chat or recording were used. It never includes anything that
+          was said. If you send us feedback about a call, we keep it together with your name.
+        </p>
       </Section>
     </DocsShell>
   );

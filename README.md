@@ -140,6 +140,29 @@ Typechecks: `npx tsc --noEmit -p tsconfig.json` (client) and same in `server/`.
 
 ---
 
+## Feedback & administration
+
+- **Call feedback** — everyone is asked once after 5 minutes on a call, and anyone
+  who has not answered is asked on the way out. One answer per person per call.
+- **Admin area** at `/#/admin` — insights, feedback, users and team. Staff accounts
+  are separate from Clerk and there is no signup. Roles (owner, manager, support,
+  analyst) are defined in `server/src/admin/permissions.ts` and enforced by the API.
+- **First owner**: set `ADMIN_OWNER_EMAIL` and `ADMIN_OWNER_PASSWORD` and start the
+  server. They are used only while no administrator exists, and the password must be
+  changed at first sign-in. Owners can make other people owners from the Team page.
+- **Locked out?** `npm run admin:create -- you@example.com "Your Name"` (reads `.env`), or
+  `node server/dist/admin/createOwner.js <email> "<name>"` in the container, creates or
+  restores an owner and prints a temporary password.
+- **Emails** (invitations, forgotten passwords) go through Clerk and need
+  `CLERK_SECRET_KEY`, `EMAIL_FROM` (on Clerk's verified sending domain) and `APP_URL`. Without them, owners get a temporary password on screen to pass on.
+- **Usage history** (`call_log`, `call_attendance`) outlives the room purge. It holds
+  who, when, how long and which features, never what was said.
+
+Check it all against a local server:
+`ADMIN_EMAIL=... ADMIN_PASSWORD=... node scripts/verify-admin.mjs`
+
+---
+
 ## Security & privacy
 
 - **No secrets in the repo.** All configuration is via environment variables;

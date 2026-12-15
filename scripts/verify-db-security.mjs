@@ -25,6 +25,13 @@ const APP_TABLES = [
   'game_rounds',
   'game_submissions',
   'room_recordings',
+  'call_log',
+  'call_attendance',
+  'call_feedback',
+  'admin_users',
+  'admin_sessions',
+  'admin_password_tokens',
+  'admin_audit',
 ];
 
 let failed = 0;

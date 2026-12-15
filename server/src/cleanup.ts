@@ -1,6 +1,7 @@
 import { cleanupAbandonedRooms } from './db/queries.js';
 import { destroyGameEngine } from './games/engine.js';
 import { channelManager } from './ws/channels.js';
+import { closeCall } from './usage/meter.js';
 import { omniClient } from './intelligence/omniClient.js';
 
 /**
@@ -40,6 +41,7 @@ export async function runRoomCleanup(): Promise<string[]> {
         /* ignore */
       }
       channelManager.closeRoom(roomId);
+      closeCall(roomId);
       omniClient.flushRoom(roomId).catch(() => {});
       omniClient.deleteMeeting(roomId).catch(() => {});
     }
